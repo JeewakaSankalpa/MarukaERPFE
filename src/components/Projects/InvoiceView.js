@@ -56,7 +56,7 @@ const DOC_TYPE_OPTIONS = [
     { value: DOC_TYPES.TAX, label: "Tax Invoice", field: "taxInvoiceNumber" },
 ];
 
-const PRINT_FORMATS = {
+export const PRINT_FORMATS = {
     ALL: "all",
     COMPONENTS_ONLY: "componentsOnly",
     COMPONENTS_WITH_ITEMS: "componentsWithItems",
@@ -98,16 +98,16 @@ const customLineSignature = (lines = []) => JSON.stringify(lines.map((line) => (
     total: customLineAmount(line),
 })));
 
-const TAX_PRINT_PRESETS = {
+export const TAX_PRINT_PRESETS = {
     [PRINT_FORMATS.ALL]: {
         showItemCode: true,
         showComponents: true,
         showComponentPrices: true,
-        showItems: false,
+        showItems: true,
         showItemQuantities: true,
         showItemUnits: true,
-        showItemUnitPrices: false,
-        showItemTotals: false,
+        showItemUnitPrices: true,
+        showItemTotals: true,
         showSubtotal: true,
         showDiscount: true,
         showVat: true,
@@ -191,6 +191,23 @@ const TAX_PRINT_PRESETS = {
         showNotes: true,
         showSignatures: true,
     },
+};
+
+export const resolveTaxPrintOptions = (format, savedOptions) => {
+    if (TAX_PRINT_PRESETS[format]) return { ...TAX_PRINT_PRESETS[format] };
+    if (format === PRINT_FORMATS.CUSTOM) {
+        return { ...TAX_PRINT_PRESETS[PRINT_FORMATS.ALL], ...(savedOptions || {}) };
+    }
+    return { ...(savedOptions || {}) };
+};
+
+export const normalizePrintVisibility = (visibility) => Object.fromEntries(
+    Object.entries(visibility || {}).filter(([, value]) => typeof value === "boolean")
+);
+
+export const togglePrintVisibilityValue = (visibility, key) => {
+    const normalized = normalizePrintVisibility(visibility);
+    return { ...normalized, [key]: normalized[key] === false };
 };
 
 const TAX_PRINT_OPTION_GROUPS = [
@@ -306,6 +323,7 @@ const getInvoiceGroups = (items = []) => {
 
         if (!groups.has(componentName)) {
             groups.set(componentName, {
+                key: item.componentId ? `component:${item.componentId}` : `legacy-component:${normalizeLineText(componentName)}`,
                 description: componentName,
                 quantity: 1,
                 unitPrice: 0,
@@ -320,7 +338,7 @@ const getInvoiceGroups = (items = []) => {
         group.items.push({
             ...item,
             description: itemName || description,
-            key: `${componentName}-${index}`,
+            key: item.id ? `item:${item.id}` : `${componentName}-${index}`,
         });
     });
 
@@ -358,7 +376,7 @@ const aggregateLineItems = (items = [], options = {}) => {
         if (!groups.has(key)) {
             groups.set(key, {
                 ...item,
-                key: `${key}-${index}`,
+                key,
                 description,
                 quantity,
                 unitPrice: quantity > 0 ? total / quantity : Number(getUnitPrice(item) || 0),
@@ -516,8 +534,13 @@ const InvoiceView = () => {
     const [reopeningFormat, setReopeningFormat] = useState(false);
     const [recordingPrint, setRecordingPrint] = useState(false);
     const [previewPrintEntry, setPreviewPrintEntry] = useState(null);
-    const [taxPrintFormat, setTaxPrintFormat] = useState(PRINT_FORMATS.ALL);
-    const [taxPrintOptions, setTaxPrintOptions] = useState(TAX_PRINT_PRESETS[PRINT_FORMATS.ALL]);
+    const [taxPrintState, setTaxPrintState] = useState(() => ({
+        format: PRINT_FORMATS.ALL,
+        options: resolveTaxPrintOptions(PRINT_FORMATS.ALL),
+    }));
+    const taxPrintFormat = taxPrintState.format;
+    const taxPrintOptions = taxPrintState.options;
+    const [taxVisibility, setTaxVisibility] = useState({});
     const [customLines, setCustomLines] = useState([]);
     const [savingCustomLines, setSavingCustomLines] = useState(false);
     const [showCancellationModal, setShowCancellationModal] = useState(false);
@@ -653,7 +676,10 @@ const InvoiceView = () => {
     useEffect(() => {
         const layout = invoice?.printLayouts?.[selectedType];
         if (!layout) {
+            setTaxPrintState({ format: PRINT_FORMATS.ALL, options: resolveTaxPrintOptions(PRINT_FORMATS.ALL) });
             setCustomLines([]);
+            setTaxVisibility({});
+            setPrintDraftDirty(false);
             return;
         }
         if ((layout.locked && isFinalInvoiceType) || [PRINT_FORMATS.CUSTOM_LINES, PRINT_FORMATS.CARGILLS_CUSTOM_LINES].includes(layout.printFormat)) {
@@ -665,6 +691,8 @@ const InvoiceView = () => {
             });
         }
         setCustomLines((layout.customLines || []).map(createCustomLine));
+        setTaxVisibility(normalizePrintVisibility(layout.visibility));
+        setPrintDraftDirty(false);
     }, [invoice, selectedType, isFinalInvoiceType]);
 
     const groupedItems = useMemo(() => {
@@ -704,9 +732,10 @@ const InvoiceView = () => {
                 getDescription: (item) => cleanDescription(item.description),
                 getUnitPrice: (item) => Number(item.unitPrice || 0),
                 getTotal: (item) => Number(item.total || 0),
-                getKey: (item) => `invoice:${normalizeLineText(cleanDescription(item.description))}`,
+                getKey: (item) => item.id ? `invoice-item:${item.id}` : `invoice:${normalizeLineText(cleanDescription(item.description))}`,
             }).map((item, idx) => ({
-                key: item.key || `invoice-item-${idx}`,
+                key: item.id ? `invoice-item:${item.id}` : item.key || `invoice-item-${idx}`,
+                id: item.id,
                 description: item.description,
                 quantity: item.quantity,
                 unit: item.unit,
@@ -837,18 +866,22 @@ const InvoiceView = () => {
                 total: customLineAmount(line),
             }))
             : [],
+        visibility: taxVisibility,
     });
 
     const applyPrintLayoutFromInvoice = (updatedInvoice) => {
         const layout = updatedInvoice?.printLayouts?.[selectedType];
         if (!layout) return;
-        if (!layout.locked && ![PRINT_FORMATS.CUSTOM_LINES, PRINT_FORMATS.CARGILLS_CUSTOM_LINES].includes(layout.printFormat)) return;
-        setTaxPrintFormat(layout.printFormat || PRINT_FORMATS.CUSTOM);
-        setTaxPrintOptions({
-            ...(layout.locked ? {} : TAX_PRINT_PRESETS[PRINT_FORMATS.ALL]),
-            ...(layout.printOptions || {}),
-        });
+        const savedFormat = layout.printFormat || PRINT_FORMATS.CUSTOM;
+        setTaxPrintState({ format: savedFormat, options: resolveTaxPrintOptions(savedFormat, layout.printOptions) });
         setCustomLines((layout.customLines || []).map(createCustomLine));
+        setTaxVisibility(normalizePrintVisibility(layout.visibility));
+    };
+
+    const toggleTaxVisibility = (key) => {
+        if (!key || usesCustomLines || !canEditPrintLayout) return;
+        setPrintDraftDirty(true);
+        setTaxVisibility((current) => togglePrintVisibilityValue(current, key));
     };
 
     const handleSaveCustomLines = async () => {
@@ -939,9 +972,14 @@ const InvoiceView = () => {
     const handleTaxPrintFormatChange = (value) => {
         setTaxPrintFormat(value);
         if (TAX_PRINT_PRESETS[value]) {
-            setTaxPrintOptions(TAX_PRINT_PRESETS[value]);
+            nextOptions = resolveTaxPrintOptions(value);
+        } else if (value === PRINT_FORMATS.CUSTOM) {
+            const savedCustomOptions = currentPrintLayout?.printFormat === PRINT_FORMATS.CUSTOM
+                ? currentPrintLayout.printOptions
+                : undefined;
+            nextOptions = resolveTaxPrintOptions(PRINT_FORMATS.CUSTOM, savedCustomOptions);
         } else if ([PRINT_FORMATS.CUSTOM_LINES, PRINT_FORMATS.CARGILLS_CUSTOM_LINES].includes(value)) {
-            setTaxPrintOptions({
+            nextOptions = {
                 ...Object.fromEntries(Object.keys(TAX_PRINT_PRESETS[PRINT_FORMATS.ALL]).map((key) => [key, false])),
                 showSubtotal: true,
                 showDiscount: true,
@@ -1148,7 +1186,7 @@ const InvoiceView = () => {
                 const quantity = componentQuantity(component);
                 const total = componentAmount(component, estimation.includeDelivery !== false, estimation.includeFreight !== false);
                 return {
-                    key: `est-component-${index}`,
+                    key: component.id ? `component:${component.id}` : `legacy-component-${index}`,
                     itemCode: inquiryRef,
                     description: componentLabel(component),
                     quantity,
@@ -1156,6 +1194,7 @@ const InvoiceView = () => {
                     unitPrice: quantity > 0 ? total / quantity : total,
                     total,
                     items: aggregateLineItems(component.items || [], {
+                        getKey: (item) => item.id ? `item:${item.id}` : `legacy:${item.productId || normalizeLineText(item.description || item.productNameSnapshot)}`,
                         getDescription: (item) => item.productNameSnapshot || item.description || item.productId,
                         getUnitPrice: (item) => Number(item.estUnitCost || 0),
                         getQuantity: (item) => Number(item.quantity || 0) * quantity,
@@ -1170,7 +1209,7 @@ const InvoiceView = () => {
                 const quantity = componentQuantity(component);
                 const total = quotationComponentAmount(component, quotation.includeDelivery !== false, quotation.includeFreight !== false);
                 return {
-                    key: `quote-component-${index}`,
+                    key: component.id ? `component:${component.id}` : `legacy-quote-component-${index}`,
                     itemCode: inquiryRef,
                     description: componentLabel(component),
                     quantity,
@@ -1178,6 +1217,7 @@ const InvoiceView = () => {
                     unitPrice: quantity > 0 ? total / quantity : total,
                     total,
                     items: aggregateLineItems(component.items || [], {
+                        getKey: (item) => item.id ? `item:${item.id}` : `legacy:${item.productId || normalizeLineText(item.description || item.productNameSnapshot)}`,
                         getDescription: (item) => item.productNameSnapshot || item.description || item.productId,
                         getUnitPrice: (item) => Number(item.unitPrice ?? item.unitCost ?? 0),
                         getQuantity: (item) => Number(item.quantity || 0) * quantity,
@@ -1206,7 +1246,7 @@ const InvoiceView = () => {
             const rows = sourceRows.flatMap((group, groupIdx) => [
                 ...(taxPrintOptions.showComponents ? [group] : []),
                 ...(taxPrintOptions.showItems ? (group.items || []).map((item, itemIdx) => ({
-                    key: `component-${groupIdx}-item-${itemIdx}`,
+                    key: item.key || `component-${groupIdx}-item-${itemIdx}`,
                     itemCode: item.productId || "",
                     description: item.description,
                     quantity: item.quantity,
@@ -1229,9 +1269,22 @@ const InvoiceView = () => {
             total: Number(item.total || 0),
         }));
     })();
+    const visibleTaxLineRows = taxLineRows.filter((row) =>
+        row.isCustom
+        || (row.isSubItem ? taxPrintOptions.showItems : true)
+        && (row.isComponent ? taxPrintOptions.showComponents : true)
+    );
+    const shouldRenderTaxLines = usesCustomLines || taxPrintOptions.showComponents || taxPrintOptions.showItems;
+    const shouldRenderTaxSummary = taxPrintOptions.showDiscount
+        || taxPrintOptions.showSubtotal
+        || taxPrintOptions.showVat
+        || taxPrintOptions.showOtherTax
+        || taxPrintOptions.showTotalAmount
+        || taxPrintOptions.showPayments
+        || taxPrintOptions.showTotalDue;
     const paddedTaxRows = [
-        ...taxLineRows,
-        ...Array.from({ length: Math.max(0, 4 - taxLineRows.length) }, (_, index) => ({
+        ...visibleTaxLineRows,
+        ...Array.from({ length: shouldRenderTaxLines ? Math.max(0, 4 - visibleTaxLineRows.length) : 0 }, (_, index) => ({
             key: `blank-${index}`,
             description: "",
         })),
@@ -1285,7 +1338,7 @@ const InvoiceView = () => {
             unitPrice: Number(line.unitPrice || 0),
             total: customLineAmount(line),
         }))
-        : invoiceRows;
+        : taxLineRows;
     const showStandardLines = usesCustomLines || taxPrintOptions.showComponents || taxPrintOptions.showItems;
     const showStandardQty = usesCustomLines || taxPrintOptions.showItemQuantities;
     const showStandardRate = usesCustomLines || taxPrintOptions.showComponentPrices || taxPrintOptions.showItemUnitPrices;
@@ -1298,7 +1351,7 @@ const InvoiceView = () => {
         || taxPrintOptions.showPayments
         || taxPrintOptions.showTotalDue;
     const previewOptions = previewPrintEntry
-        ? { ...TAX_PRINT_PRESETS[PRINT_FORMATS.ALL], ...(previewPrintEntry.printOptions || {}) }
+        ? resolveTaxPrintOptions(previewPrintEntry.printFormat || PRINT_FORMATS.CUSTOM, previewPrintEntry.printOptions)
         : null;
     const previewUsesCustomLines = (previewPrintEntry?.customLines || []).length > 0;
     const previewRows = previewOptions
@@ -1310,7 +1363,10 @@ const InvoiceView = () => {
             }))
             : (previewPrintEntry?.invoiceItems?.length
                 ? previewPrintEntry.invoiceItems.map((item, index) => ({
-                    key: `preview-snapshot-${index}`,
+                    key: item.sourceItemId
+                        ? `item:${item.sourceItemId}`
+                        : (item.id ? `invoice-item:${item.id}` : `preview-snapshot-${index}`),
+                    id: item.id,
                     description: item.description,
                     quantity: item.quantity,
                     unit: "Lot",
@@ -1320,7 +1376,7 @@ const InvoiceView = () => {
                 }))
                 : groupedItems.flatMap((group, groupIdx) => [
             ...(previewOptions.showComponents ? [{
-                key: `preview-component-${groupIdx}`,
+                key: group.key || `preview-component-${groupIdx}`,
                 description: group.description,
                 quantity: group.quantity,
                 unit: "Lot",
@@ -1329,7 +1385,7 @@ const InvoiceView = () => {
                 isComponent: true,
             }] : []),
             ...(previewOptions.showItems ? (group.items || []).slice(0, 3).map((item, itemIdx) => ({
-                key: `preview-item-${groupIdx}-${itemIdx}`,
+                key: item.key || `preview-item-${groupIdx}-${itemIdx}`,
                 description: item.description,
                 quantity: item.quantity,
                 unit: item.unit || "Nos",
@@ -1339,6 +1395,9 @@ const InvoiceView = () => {
             })) : []),
         ]))
         : [];
+    const visiblePreviewRows = previewRows.filter((row) =>
+        row.isCustom || previewPrintEntry?.visibility?.[row.key] !== false
+    );
     const visiblePreviewOptions = previewPrintEntry
         ? TAX_PRINT_OPTION_GROUPS.flatMap(group => group.options)
             .filter(([key]) => previewOptions?.[key])
@@ -1357,6 +1416,8 @@ const InvoiceView = () => {
                     .invoice-sheet,
                     .tax-invoice-sheet { position: absolute; left: 0; top: 0; width: 100%; box-shadow: none !important; }
                     .no-print { display: none !important; }
+                    .visibility-editor-hidden { display: none !important; }
+                    .visibility-checkbox { display: none !important; }
                 }
                 .invoice-sheet {
                     max-width: 820px;
@@ -1780,7 +1841,7 @@ const InvoiceView = () => {
                                                 </tr>
                                             </thead>
                                             <tbody>
-                                                {(previewRows.length ? previewRows : [{ key: "empty", description: "No line items shown" }]).map(row => (
+                                                {(visiblePreviewRows.length ? visiblePreviewRows : [{ key: "empty", description: "No line items shown" }]).map(row => (
                                                     <tr key={row.key}>
                                                         {previewUsesCustomLines && <td>{row.itemCode || ""}</td>}
                                                         <td className={row.isSubItem ? "ps-4" : ""}>{row.description}</td>
@@ -2251,7 +2312,10 @@ const InvoiceView = () => {
             )}
 
             {isTaxInvoice ? (
-                <section className="tax-invoice-sheet">
+                <section
+                    key={`${taxPrintFormat}-${JSON.stringify(taxPrintOptions)}`}
+                    className="tax-invoice-sheet"
+                >
                     <header className="tax-company-header">
                         <div>
                             <img className="tax-company-logo" src={logo} alt="Maruka Technologies" />
@@ -2320,8 +2384,11 @@ const InvoiceView = () => {
                     </div>
                     )}
 
-                    <table className="tax-items">
-                        <thead>
+                    {(shouldRenderTaxLines || shouldRenderTaxSummary) && <table
+                        key={`${taxPrintFormat}-${JSON.stringify(taxPrintOptions)}`}
+                        className="tax-items"
+                    >
+                        {shouldRenderTaxLines && <thead>
                             <tr>
                                 {showTaxLineColumns.code && <th className="code">Item Code</th>}
                                 <th className="desc">Description of Goods or Services</th>
@@ -2330,15 +2397,22 @@ const InvoiceView = () => {
                                 {showTaxLineColumns.unitPrice && <th className="unit">Unit Price</th>}
                                 {showTaxLineColumns.amount && <th className="amount">Amount<br />Excluding VAT<br />(Rs.)</th>}
                             </tr>
-                        </thead>
+                        </thead>}
                         <tbody>
                             {paddedTaxRows.map((item, index) => (
                                 <tr
                                     key={item.key || `${item.description}-${index}`}
-                                    className={item.isComponent ? "tax-component-row" : ""}
+                                    className={`${item.isComponent ? "tax-component-row" : ""} ${!item.isCustom && taxVisibility[item.key] === false ? "visibility-editor-hidden" : ""}`}
                                 >
                                     {showTaxLineColumns.code && <td className="code">{item.description ? item.itemCode || "" : ""}</td>}
-                                    <td className={item.isSubItem ? "tax-subitem" : ""}>{item.description}</td>
+                                    <td className={item.isSubItem ? "tax-subitem" : ""}>
+                                        {!item.isCustom && item.description && (
+                                            <Form.Check type="checkbox" className="visibility-checkbox d-inline-block me-2"
+                                                aria-label={`Show ${item.description}`} checked={taxVisibility[item.key] !== false}
+                                                onChange={() => toggleTaxVisibility(item.key)} disabled={!canEditPrintLayout} />
+                                        )}
+                                        {item.description}
+                                    </td>
                                     {showTaxLineColumns.qty && (
                                         <td className="qty">{item.description && (!item.isSubItem || taxPrintOptions.showItemQuantities) ? formatQuantity(item.quantity) : ""}</td>
                                     )}
@@ -2404,7 +2478,7 @@ const InvoiceView = () => {
                             </tr>
                             )}
                         </tbody>
-                    </table>
+                    </table>}
 
                     {(taxPrintOptions.showAmountWords || taxPrintOptions.showModeOfPayment || taxPrintOptions.showCustomerRef) && (
                     <div className="tax-bottom-lines">
@@ -2522,8 +2596,15 @@ const InvoiceView = () => {
                     </thead>
                     <tbody>
                         {standardInvoiceRows.map((item, index) => (
-                            <tr key={item.key || `${item.description}-${index}`}>
-                                <td>{item.description}</td>
+                            <tr key={item.key || `${item.description}-${index}`} className={!item.isCustom && taxVisibility[item.key] === false ? "visibility-editor-hidden" : ""}>
+                                <td>
+                                    {!item.isCustom && item.description && (
+                                        <Form.Check type="checkbox" className="visibility-checkbox d-inline-block me-2"
+                                            aria-label={`Show ${item.description}`} checked={taxVisibility[item.key] !== false}
+                                            onChange={() => toggleTaxVisibility(item.key)} disabled={!canEditPrintLayout} />
+                                    )}
+                                    {item.description}
+                                </td>
                                 {showStandardQty && <td className="qty">{formatQuantity(item.quantity)}</td>}
                                 {showStandardRate && <td className="rate">{money(item.unitPrice)}</td>}
                                 {showStandardAmount && <td className="amount">{money(item.total)}</td>}
