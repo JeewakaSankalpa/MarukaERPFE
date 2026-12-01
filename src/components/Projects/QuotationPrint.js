@@ -684,6 +684,14 @@ const QuotationPrint = () => {
     const subtitleParts = [`Inquiry: ${inquiryRef}`];
     if (project?.jobNumber) subtitleParts.push(`Job: ${project.jobNumber}`);
     const quoteTotals = computeQuotationTotals(estimation);
+    const enteredInvoiceTotal = roundMoney(splitAmount);
+    const taxPreviewRatio = quoteTotals.grandTotal > 0
+        ? enteredInvoiceTotal / quoteTotals.grandTotal
+        : 0;
+    const splitVatPreview = roundMoney(quoteTotals.vatAmount * taxPreviewRatio);
+    const splitOtherTaxPreview = roundMoney(quoteTotals.taxAmount * taxPreviewRatio);
+    const splitBeforeTaxPreview = Math.max(0,
+        roundMoney(enteredInvoiceTotal - splitVatPreview - splitOtherTaxPreview));
     const showQuotationLines = printOptions.showComponents || printOptions.showItems;
     const showQuotationQtyColumn = printOptions.showItemQuantities;
     const showQuotationUnitColumn = printOptions.showItemUnits;
@@ -731,6 +739,33 @@ const QuotationPrint = () => {
                         />
                         <Form.Text>Maximum available: LKR {money(remainingInvoiceValue)}</Form.Text>
                     </Form.Group>
+                    {invoiceType === INVOICE_TYPES.TAX && enteredInvoiceTotal > 0 && (
+                        <div className="border rounded-3 p-3 mb-3 bg-light">
+                            <div className="d-flex justify-content-between align-items-center mb-2">
+                                <strong>Tax invoice breakdown</strong>
+                                <Badge bg="dark">LKR {money(enteredInvoiceTotal)} total</Badge>
+                            </div>
+                            <div className="row g-2 text-center">
+                                <div className="col-md-4">
+                                    <div className="small text-muted">Before tax</div>
+                                    <div className="fw-semibold">LKR {money(splitBeforeTaxPreview)}</div>
+                                </div>
+                                <div className="col-md-4">
+                                    <div className="small text-muted">VAT + other tax</div>
+                                    <div className="fw-semibold text-warning-emphasis">
+                                        LKR {money(splitVatPreview + splitOtherTaxPreview)}
+                                    </div>
+                                </div>
+                                <div className="col-md-4">
+                                    <div className="small text-muted">After tax</div>
+                                    <div className="fw-semibold text-success">LKR {money(enteredInvoiceTotal)}</div>
+                                </div>
+                            </div>
+                            <div className="small text-muted mt-2">
+                                VAT: LKR {money(splitVatPreview)} · Other tax: LKR {money(splitOtherTaxPreview)}
+                            </div>
+                        </div>
+                    )}
                     <Form.Group className="mb-3">
                         <Form.Label>Components covered by this invoice</Form.Label>
                         <div className="border rounded p-3" style={{ maxHeight: 240, overflowY: "auto" }}>
