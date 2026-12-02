@@ -574,6 +574,10 @@ const QuotationPrint = () => {
             toast.warn("Enter an amount greater than zero for every selected component.");
             return;
         }
+        if (Math.abs(roundMoney(splitLinesTotal - splitBeforeTaxPreview)) > 0.01) {
+            toast.warn(`Component allocations must total LKR ${money(splitBeforeTaxPreview)} before tax.`);
+            return;
+        }
         setIsGenerating(true);
         try {
             const isOrdinaryFullInvoice = finalInvoicedTotal === 0
@@ -692,6 +696,14 @@ const QuotationPrint = () => {
     const splitOtherTaxPreview = roundMoney(quoteTotals.taxAmount * taxPreviewRatio);
     const splitBeforeTaxPreview = Math.max(0,
         roundMoney(enteredInvoiceTotal - splitVatPreview - splitOtherTaxPreview));
+    const selectedApprovedTotal = decimalTotal(componentOptions
+        .filter(({ name }) => splitComponents.includes(name))
+        .map(({ amount }) => amount));
+    const suggestedAllocation = (component) => selectedApprovedTotal > 0
+        ? roundMoney(splitBeforeTaxPreview * component.amount / selectedApprovedTotal)
+        : 0;
+    const splitAllocationTotal = decimalTotal(splitComponents.map(name => splitLineAmounts[name]));
+    const splitAllocationRemaining = roundMoney(splitBeforeTaxPreview - splitAllocationTotal);
     const showQuotationLines = printOptions.showComponents || printOptions.showItems;
     const showQuotationQtyColumn = printOptions.showItemQuantities;
     const showQuotationUnitColumn = printOptions.showItemUnits;
@@ -769,7 +781,8 @@ const QuotationPrint = () => {
                     <Form.Group className="mb-3">
                         <Form.Label>Components covered by this invoice</Form.Label>
                         <div className="border rounded p-3" style={{ maxHeight: 240, overflowY: "auto" }}>
-                            {componentOptions.map(({ name, amount }) => {
+                            {componentOptions.map((component) => {
+                                const { name, amount } = component;
                                 const selected = splitComponents.includes(name);
                                 return (
                                     <div key={name} className="d-flex align-items-center gap-3 mb-2">
@@ -787,7 +800,7 @@ const QuotationPrint = () => {
                                                 if (checked) {
                                                     setSplitLineAmounts(current => ({
                                                         ...current,
-                                                        [name]: current[name] ?? amount,
+                                                        [name]: current[name] ?? suggestedAllocation(component),
                                                     }));
                                                 }
                                             }}
@@ -799,7 +812,7 @@ const QuotationPrint = () => {
                                             step="0.01"
                                             style={{ maxWidth: 180 }}
                                             disabled={!selected}
-                                            value={selected ? (splitLineAmounts[name] ?? amount) : amount}
+                                            value={selected ? (splitLineAmounts[name] ?? suggestedAllocation(component)) : amount}
                                             onChange={event => setSplitLineAmounts(current => ({
                                                 ...current,
                                                 [name]: event.target.value,
@@ -812,8 +825,17 @@ const QuotationPrint = () => {
                         </div>
                         <div className="d-flex justify-content-between mt-2">
                             <Form.Text>Line amounts exclude VAT and other taxes.</Form.Text>
-                            <strong>Goods/services total: LKR {money(splitLinesTotal)}</strong>
+                            <strong className={Math.abs(splitAllocationRemaining) <= 0.01 ? "text-success" : "text-danger"}>
+                                Allocated: LKR {money(splitAllocationTotal)} / Required: LKR {money(splitBeforeTaxPreview)}
+                            </strong>
                         </div>
+                        {Math.abs(splitAllocationRemaining) > 0.01 && (
+                            <Form.Text className="text-danger">
+                                {splitAllocationRemaining > 0
+                                    ? `Add LKR ${money(splitAllocationRemaining)} to the selected components.`
+                                    : `Reduce component allocations by LKR ${money(Math.abs(splitAllocationRemaining))}.`}
+                            </Form.Text>
+                        )}
                     </Form.Group>
                     <Form.Group>
                         <Form.Label>Additional invoice note (optional)</Form.Label>
