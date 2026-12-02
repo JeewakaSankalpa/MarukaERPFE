@@ -785,46 +785,65 @@ const QuotationPrint = () => {
                                 const { name, amount } = component;
                                 const selected = splitComponents.includes(name);
                                 return (
-                                    <div key={name} className="d-flex align-items-center gap-3 mb-2">
-                                        <Form.Check
-                                            className="flex-grow-1"
-                                            type="checkbox"
-                                            id={`split-component-${name}`}
-                                            label={name}
-                                            checked={selected}
-                                            onChange={event => {
-                                                const checked = event.target.checked;
-                                                setSplitComponents(current => checked
-                                                    ? [...current, name]
-                                                    : current.filter(value => value !== name));
-                                                if (checked) {
-                                                    setSplitLineAmounts(current => ({
-                                                        ...current,
-                                                        [name]: current[name] ?? suggestedAllocation(component),
-                                                    }));
-                                                }
-                                            }}
-                                        />
-                                        <Form.Control
-                                            aria-label={`${name} amount excluding VAT`}
-                                            type="number"
-                                            min="0.01"
-                                            step="0.01"
-                                            style={{ maxWidth: 180 }}
-                                            disabled={!selected}
-                                            value={selected ? (splitLineAmounts[name] ?? suggestedAllocation(component)) : amount}
-                                            onChange={event => setSplitLineAmounts(current => ({
-                                                ...current,
-                                                [name]: event.target.value,
-                                            }))}
-                                        />
+                                    <div key={name} className="row align-items-center g-2 mb-2">
+                                        <div className="col-md-6">
+                                            <Form.Check
+                                                type="checkbox"
+                                                id={`split-component-${name}`}
+                                                label={name}
+                                                checked={selected}
+                                                onChange={event => {
+                                                    const checked = event.target.checked;
+                                                    const nextNames = checked
+                                                        ? [...splitComponents, name]
+                                                        : splitComponents.filter(value => value !== name);
+                                                    const nextApprovedTotal = decimalTotal(componentOptions
+                                                        .filter(option => nextNames.includes(option.name))
+                                                        .map(option => option.amount));
+                                                    setSplitComponents(nextNames);
+                                                    setSplitLineAmounts(current => {
+                                                        const next = {};
+                                                        componentOptions
+                                                            .filter(option => nextNames.includes(option.name))
+                                                            .forEach(option => {
+                                                                next[option.name] = current[option.name] != null
+                                                                    && splitComponents.includes(option.name)
+                                                                    ? current[option.name]
+                                                                    : (nextApprovedTotal > 0
+                                                                        ? roundMoney(splitBeforeTaxPreview * option.amount / nextApprovedTotal)
+                                                                        : 0);
+                                                            });
+                                                        return next;
+                                                    });
+                                                }}
+                                            />
+                                        </div>
+                                        <div className="col-md-3 small text-muted">
+                                            Approved: LKR {money(component.amount)}
+                                        </div>
+                                        <div className="col-md-3">
+                                            <Form.Control
+                                                aria-label={`${name} allocation before tax`}
+                                                type="number"
+                                                min="0"
+                                                step="0.01"
+                                                disabled={!selected}
+                                                value={selected
+                                                    ? (splitLineAmounts[name] ?? suggestedAllocation(component))
+                                                    : ""}
+                                                onChange={event => setSplitLineAmounts(current => ({
+                                                    ...current,
+                                                    [name]: event.target.value,
+                                                }))}
+                                            />
+                                        </div>
                                     </div>
                                 );
                             })}
                             {componentOptions.length === 0 && <div className="text-muted">No components are available.</div>}
                         </div>
                         <div className="d-flex justify-content-between mt-2">
-                            <Form.Text>Line amounts exclude VAT and other taxes.</Form.Text>
+                            <Form.Text>Allocation amounts exclude VAT and other taxes.</Form.Text>
                             <strong className={Math.abs(splitAllocationRemaining) <= 0.01 ? "text-success" : "text-danger"}>
                                 Allocated: LKR {money(splitAllocationTotal)} / Required: LKR {money(splitBeforeTaxPreview)}
                             </strong>
