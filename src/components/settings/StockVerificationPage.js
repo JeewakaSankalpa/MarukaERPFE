@@ -781,6 +781,7 @@ function ReconciliationTab() {
     const [totalPages, setTotalPages] = useState(0);
     const [totalRows, setTotalRows] = useState(0);
     const [selected, setSelected] = useState({});
+    const [confirmedCountTimes, setConfirmedCountTimes] = useState({});
     const [submitting, setSubmitting] = useState(false);
     const [uploadReportsByRun, setUploadReportsByRun] = useState({});
     const [reportOpen, setReportOpen] = useState(false);
@@ -1011,7 +1012,7 @@ function ReconciliationTab() {
 
     const selectVisible = () => {
         const next = {};
-        rows.filter(row => row.resolutionStatus === "UNRESOLVED").forEach(row => {
+        rows.filter(row => row.resolutionStatus === "UNRESOLVED" && (!row.validationStatus || row.validationStatus === "ELIGIBLE")).forEach(row => {
             next[row.rowId] = { rowId: row.rowId, selectedSource: row.matchStatus === "MISSING_FROM_UPLOAD" ? "SYSTEM" : "UPLOADED" };
         });
         setSelected(next);
@@ -1219,6 +1220,9 @@ function ReconciliationTab() {
                                 <ButtonGroup size="sm">
                                     {[
                                         ["UNRESOLVED", "Unresolved"],
+                                        ["ELIGIBLE", "Eligible"],
+                                        ["REVIEW", "Review required"],
+                                        ["BLOCKED", "Blocked"],
                                         ["QTY", "Qty"],
                                         ["COST", "Cost"],
                                         ["REORDER", "Reorder"],
@@ -1325,9 +1329,12 @@ function ReconciliationTab() {
                                             <th style={{ width: 36 }}></th>
                                             <th>SKU / Product</th>
                                             <th>Status</th>
-                                            <th className="text-end">System Qty</th>
-                                            <th className="text-end">Uploaded Qty</th>
-                                            <th className="text-end">Qty Diff</th>
+                                            <th className="text-end">Original snapshot</th>
+                                            <th className="text-end">Physical count</th>
+                                            <th className="text-end">Current live</th>
+                                            <th className="text-end">Expected at count</th>
+                                            <th className="text-end">Adjustment</th>
+                                            <th className="text-end">Projected</th>
                                             <th className="text-end">System Cost</th>
                                             <th className="text-end">Uploaded Cost</th>
                                             <th className="text-end">System Value</th>
@@ -1338,10 +1345,11 @@ function ReconciliationTab() {
                                     </thead>
                                     <tbody>
                                         {rowsLoading ? (
-                                            <tr><td colSpan="12" className="text-center py-5"><Spinner /></td></tr>
+                                            <tr><td colSpan="15" className="text-center py-5"><Spinner /></td></tr>
                                         ) : rows.length ? rows.map(row => {
                                             const rowSelected = selected[row.rowId];
-                                            const disabled = row.resolutionStatus !== "UNRESOLVED" || row.matchStatus === "UPLOADED_ONLY";
+                                            const eligible = !row.validationStatus || row.validationStatus === "ELIGIBLE";
+                                            const disabled = row.resolutionStatus !== "UNRESOLVED" || row.matchStatus === "UPLOADED_ONLY" || !eligible;
                                             const lastDecision = latestResolution(row);
                                             return (
                                                 <tr key={row.rowId}>
@@ -1369,12 +1377,17 @@ function ReconciliationTab() {
                                                     <td>
                                                         <div className="mb-1">{statusBadge(row.matchStatus)}</div>
                                                         {statusBadge(row.resolutionStatus)}
+                                                        {row.validationStatus && <div className="mt-1">{statusBadge(row.validationStatus)}</div>}
+                                                        {row.validationReason && <div className="small text-muted mt-1" style={{ minWidth: 180 }}>{row.validationReason}</div>}
                                                     </td>
-                                                    <td className="text-end">{formatNumber(row.systemQty)}</td>
+                                                    <td className="text-end">{formatNumber(row.snapshotQty ?? row.systemQty)}</td>
                                                     <td className="text-end fw-semibold">{row.uploadedQty == null ? "-" : formatNumber(row.uploadedQty)}</td>
-                                                    <td className={`text-end ${(row.qtyDifference || 0) < 0 ? "text-danger" : "text-success"}`}>
-                                                        {row.qtyDifference == null ? "-" : formatNumber(row.qtyDifference)}
+                                                    <td className="text-end">{row.currentLiveQty == null ? "-" : formatNumber(row.currentLiveQty)}</td>
+                                                    <td className="text-end">{row.expectedQtyAtCount == null ? "-" : formatNumber(row.expectedQtyAtCount)}</td>
+                                                    <td className={`text-end ${(row.adjustmentQty || 0) < 0 ? "text-danger" : "text-success"}`}>
+                                                        {row.adjustmentQty == null ? "-" : formatNumber(row.adjustmentQty)}
                                                     </td>
+                                                    <td className="text-end">{row.projectedQty == null ? "-" : formatNumber(row.projectedQty)}</td>
                                                     <td className="text-end">{formatMoney(row.systemUnitCost)}</td>
                                                     <td className="text-end fw-semibold">{row.uploadedUnitCost == null ? "-" : formatMoney(row.uploadedUnitCost)}</td>
                                                     <td className="text-end">{formatMoney(row.systemValue)}</td>
@@ -1393,7 +1406,18 @@ function ReconciliationTab() {
                                                                 <option value="IGNORE">Ignore</option>
                                                             </Form.Select>
                                                         ) : disabled ? (
-                                                            row.resolutionStatus === "RESOLVED" ? <CheckCircle2 size={18} className="text-success" /> : <span className="text-muted small">Not editable</span>
+                                                            row.resolutionStatus === "RESOLVED" ? <CheckCircle2 size={18} className="text-success" /> : row.resolutionStatus === "REVIEW_REQUIRED" ? (
+                                                                <div style={{ minWidth: 190 }}>
+                                                                    <Form.Label className="small mb-1">Confirmed physical count time</Form.Label>
+                                                                    <Form.Control type="datetime-local" size="sm" value={confirmedCountTimes[row.rowId] || ""}
+                                                                        onChange={e => {
+                                                                            const value = e.target.value;
+                                                                            setConfirmedCountTimes(current => ({ ...current, [row.rowId]: value }));
+                                                                            setSelected(current => value ? ({ ...current, [row.rowId]: { rowId: row.rowId, selectedSource: "UPLOADED", countedAt: new Date(value).toISOString() } }) : (() => { const next = { ...current }; delete next[row.rowId]; return next; })());
+                                                                        }} />
+                                                                    <div className="small text-muted mt-1">Use only when supported by reliable evidence.</div>
+                                                                </div>
+                                                            ) : <span className="text-muted small">Not eligible</span>
                                                         ) : <span className="text-muted small">Select row</span>}
                                                         {lastDecision && (
                                                             <div className="decision-history mt-2">
@@ -1406,7 +1430,7 @@ function ReconciliationTab() {
                                                 </tr>
                                             );
                                         }) : (
-                                            <tr><td colSpan="12" className="text-center text-muted py-5">No rows in this filter.</td></tr>
+                                            <tr><td colSpan="15" className="text-center text-muted py-5">No rows in this filter.</td></tr>
                                         )}
                                     </tbody>
                                 </Table>
