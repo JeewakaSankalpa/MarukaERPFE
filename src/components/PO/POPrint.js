@@ -5,7 +5,6 @@ import { Alert, Button, Spinner, Table } from "react-bootstrap";
 import { toast, ToastContainer } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 import logo from "../../assets/logo.jpeg";
-import signature from "../../assets/signature.png";
 import { formatPurchaseForText, orderedQty, formatQty, allocationQty, getDisplayPOItems } from "./poDisplay";
 import "./POPrint.css";
 
@@ -332,16 +331,6 @@ const POPrint = () => {
                         <div className="row align-items-end mb-4">
                             <div className="col-2 pb-2">Approved By</div>
                             <div className="col-10" style={{ borderBottom: "2px solid #000", position: "relative", minHeight: "60px" }}>
-                                <img 
-                                    src={signature} 
-                                    alt="Authorized Signature" 
-                                    style={{ 
-                                        height: "80px", 
-                                        position: "absolute", 
-                                        bottom: "-10px", 
-                                        left: "20px" 
-                                    }} 
-                                />
                             </div>
                         </div>
                         <div className="row align-items-end">
