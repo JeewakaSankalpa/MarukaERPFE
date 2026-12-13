@@ -541,6 +541,7 @@ const InvoiceView = () => {
     const taxPrintFormat = taxPrintState.format;
     const taxPrintOptions = taxPrintState.options;
     const [taxVisibility, setTaxVisibility] = useState({});
+    const [, setPrintDraftDirty] = useState(false);
     const [customLines, setCustomLines] = useState([]);
     const [savingCustomLines, setSavingCustomLines] = useState(false);
     const [showCancellationModal, setShowCancellationModal] = useState(false);
@@ -683,11 +684,14 @@ const InvoiceView = () => {
             return;
         }
         if ((layout.locked && isFinalInvoiceType) || [PRINT_FORMATS.CUSTOM_LINES, PRINT_FORMATS.CARGILLS_CUSTOM_LINES].includes(layout.printFormat)) {
-            setTaxPrintFormat(layout.printFormat || PRINT_FORMATS.CUSTOM);
-            setTaxPrintOptions({
-                ...(layout.locked ? {} : TAX_PRINT_PRESETS[PRINT_FORMATS.ALL]),
-                ...(layout.printOptions || {}),
-                ...(!layout.locked && [PRINT_FORMATS.CUSTOM_LINES, PRINT_FORMATS.CARGILLS_CUSTOM_LINES].includes(layout.printFormat) ? { showSignatures: true } : {}),
+            const format = layout.printFormat || PRINT_FORMATS.CUSTOM;
+            setTaxPrintState({
+                format,
+                options: {
+                    ...(layout.locked ? {} : TAX_PRINT_PRESETS[PRINT_FORMATS.ALL]),
+                    ...(layout.printOptions || {}),
+                    ...(!layout.locked && [PRINT_FORMATS.CUSTOM_LINES, PRINT_FORMATS.CARGILLS_CUSTOM_LINES].includes(layout.printFormat) ? { showSignatures: true } : {}),
+                },
             });
         }
         setCustomLines((layout.customLines || []).map(createCustomLine));
@@ -970,7 +974,7 @@ const InvoiceView = () => {
     };
 
     const handleTaxPrintFormatChange = (value) => {
-        setTaxPrintFormat(value);
+        let nextOptions;
         if (TAX_PRINT_PRESETS[value]) {
             nextOptions = resolveTaxPrintOptions(value);
         } else if (value === PRINT_FORMATS.CUSTOM) {
@@ -989,17 +993,17 @@ const InvoiceView = () => {
                 showPayments: true,
                 showTotalDue: true,
                 showSignatures: true,
-            });
+            };
             setCustomLines((current) => current.length ? current : [createCustomLine()]);
         }
+        setTaxPrintState({ format: value, options: nextOptions || {} });
     };
 
     const toggleTaxPrintOption = (key) => {
         if (usesCustomLines && PROTECTED_CARGILLS_OPTIONS.has(key)) return;
-        setTaxPrintFormat(usesCustomLines ? PRINT_FORMATS.CUSTOM_LINES : PRINT_FORMATS.CUSTOM);
-        setTaxPrintOptions((current) => ({
-            ...current,
-            [key]: !current[key],
+        setTaxPrintState((current) => ({
+            format: usesCustomLines ? PRINT_FORMATS.CUSTOM_LINES : PRINT_FORMATS.CUSTOM,
+            options: { ...current.options, [key]: !current.options[key] },
         }));
     };
 
