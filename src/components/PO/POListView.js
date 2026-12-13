@@ -7,12 +7,13 @@ import api from "../../api/api";
 import SafeSelect from '../ReusableComponents/SafeSelect';
 import SafeDatePicker from '../ReusableComponents/SafeDatePicker';
 import { getPurchaseForSources, formatSourceRef, getGrnProgress, orderedQty, formatQty } from "./poDisplay";
+import { formatPoCreatedAt } from "./poDateTime";
 import "./POListView.css";
 
 /* ========== INLINE API HELPERS ========== */
 const qp = (o = {}) => { const u = new URLSearchParams(); Object.entries(o).forEach(([k, v]) => (v || v === 0) && v !== "" && u.set(k, v)); return u.toString(); };
-const listPOs = async ({ q, status, projectNumber, grnStatus, page = 0, size = 10 }) =>
-    (await api.get(`/pos?${qp({ q, status, projectNumber, grnStatus, page, size, sort: "createdAt,desc" })}`)).data;
+const listPOs = async ({ q, status, projectNumber, grnStatus, page = 0, size = 10, createdAtDirection = "desc" }) =>
+    (await api.get(`/pos?${qp({ q, status, projectNumber, grnStatus, page, size, createdAtDirection })}`)).data;
 const markSent = async (id, email) => (await api.patch(`/pos/${id}/send?email=${encodeURIComponent(email || "")}`)).data;
 const setEta = async (id, etaDate) => (await api.patch(`/pos/${id}/eta`, { etaDate })).data;
 const getSupplier = async (id) => (await api.get(`/suppliers/${id}`)).data;
@@ -25,6 +26,7 @@ export default function POListView({ onOpenGRN }) {
     const [projectNumber, setProjectNumber] = useState(searchParams.get("projectNumber") || "");
     const [grnStatus, setGrnStatus] = useState(searchParams.get("grnStatus") || "");
     const [page, setPage] = useState(pageFromUrl); const [size] = useState(10);
+    const [createdAtDirection, setCreatedAtDirection] = useState("desc");
     const [data, setData] = useState({ content: [], totalPages: 0 });
 
     // ETA State
@@ -36,7 +38,7 @@ export default function POListView({ onOpenGRN }) {
     const [sending, setSending] = useState(false);
 
     const load = async () => {
-        try { setData(await listPOs({ q, status, projectNumber, grnStatus, page, size })); }
+        try { setData(await listPOs({ q, status, projectNumber, grnStatus, page, size, createdAtDirection })); }
         catch { toast.error("Failed to load POs"); }
     };
 
@@ -51,7 +53,7 @@ export default function POListView({ onOpenGRN }) {
     }, [page, q, status, projectNumber, grnStatus, setSearchParams]);
 
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    useEffect(() => { load(); }, [page, status, q, projectNumber, grnStatus]);
+    useEffect(() => { load(); }, [page, status, q, projectNumber, grnStatus, createdAtDirection]);
 
     const getListReturnPath = () => {
         const params = new URLSearchParams();
@@ -154,6 +156,18 @@ export default function POListView({ onOpenGRN }) {
                             <th>Approval</th>
                             <th className="text-end">Grand Total</th>
                             <th>ETA</th>
+                            <th aria-sort={createdAtDirection === "asc" ? "ascending" : "descending"}>
+                                <Button
+                                    variant="link"
+                                    className="p-0 text-dark text-decoration-none fw-semibold"
+                                    onClick={() => { setCreatedAtDirection((direction) => direction === "desc" ? "asc" : "desc"); setPage(0); }}
+                                    aria-label={`Sort by Created At ${createdAtDirection === "desc" ? "ascending" : "descending"}`}
+                                    title="Sort by creation timestamp"
+                                >
+                                    Created At <span aria-hidden="true">{createdAtDirection === "asc" ? "▲" : "▼"}</span>
+                                    <small className="d-block text-muted fw-normal">Sri Lanka time</small>
+                                </Button>
+                            </th>
                             <th></th>
                         </tr>
                     </thead>
@@ -195,6 +209,7 @@ export default function POListView({ onOpenGRN }) {
                                         {po.grandTotal ? po.grandTotal.toLocaleString(undefined, { minimumFractionDigits: 2 }) : '-'}
                                     </td>
                                     <td>{po.etaDate || "-"}</td>
+                                    <td className="purchase-order-created-at">{formatPoCreatedAt(po.createdAt)}</td>
                                     <td><div className="purchase-order-actions">
                                         <Button
                                             size="sm"

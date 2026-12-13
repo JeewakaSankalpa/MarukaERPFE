@@ -8,6 +8,7 @@ import api from "../../api/api";
 import "react-toastify/dist/ReactToastify.css";
 import SafeSelect from '../ReusableComponents/SafeSelect';
 import { getPurchaseForSources, formatSourceRef, orderedQty, receivedQty, allocationQty, formatQty, getDisplayPOItems } from "./poDisplay";
+import { formatPoCreatedAt } from "./poDateTime";
 import "./PurchaseOrderDetails.css";
 
 /* ========== API HELPERS ========== */
@@ -544,6 +545,7 @@ export default function PurchaseOrderDetails() {
                                 <h1 id="purchase-order-details-heading" className="mb-1">Purchase Order: {po.poNumber}</h1>
                                 <div className="text-muted">Supplier: <strong>{po.supplierNameSnapshot}</strong></div>
                                 <div className="text-muted">Quotation No: <strong>{po.quotationRef || "-"}</strong></div>
+                                <div className="text-muted" aria-label="Purchase order creation timestamp">Created At: <strong>{formatPoCreatedAt(po.createdAt)}</strong> <span className="small">(Sri Lanka time)</span></div>
                                 <div className="mt-2">
                                     {purchaseForSources.length > 0 ? (
                                         <>
