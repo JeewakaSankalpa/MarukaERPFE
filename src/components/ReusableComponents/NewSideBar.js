@@ -64,6 +64,11 @@ function NewSideBar({ isMobileOpen = false, onClose }) {
       userModules.includes("finance.accounts") ||
       userModules.includes("finance.reports")
     )) return true;
+    if (["finance.cancelled_invoices", "finance.credit_notes"].includes(item.id) && (
+      userModules.includes("finance") ||
+      userModules.includes("finance.income") ||
+      userModules.includes("finance.reports")
+    )) return true;
     if (item.id === "settings.stock_verification" && (
       userModules.includes("settings") ||
       userModules.includes("settings.config") ||

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { useParams, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useParams, useNavigate, useSearchParams } from "react-router-dom";
 import api from "../../api/api";
 import { Button, Spinner, Badge, Form, Dropdown, Modal } from "react-bootstrap";
 import { toast, ToastContainer } from "react-toastify";
@@ -514,6 +514,8 @@ const InvoiceView = () => {
     const [searchParams, setSearchParams] = useSearchParams();
     const [loading, setLoading] = useState(true);
     const [invoice, setInvoice] = useState(null);
+    const [issuanceLineage, setIssuanceLineage] = useState([]);
+    const [paymentReversalRequests, setPaymentReversalRequests] = useState([]);
     const [paymentSummary, setPaymentSummary] = useState(null);
     const [project, setProject] = useState(null);
     const [customer, setCustomer] = useState(null);
@@ -547,6 +549,10 @@ const InvoiceView = () => {
     const [showCancellationModal, setShowCancellationModal] = useState(false);
     const [cancellationReason, setCancellationReason] = useState("");
     const [cancellationBusy, setCancellationBusy] = useState(false);
+    const [cancellationPaymentCandidates, setCancellationPaymentCandidates] = useState([]);
+    const [cancellationPaymentSelections, setCancellationPaymentSelections] = useState({});
+    const [cancellationPaymentReasons, setCancellationPaymentReasons] = useState({});
+    const [cancellationPaymentsLoading, setCancellationPaymentsLoading] = useState(false);
     const [creditNote, setCreditNote] = useState(null);
     const { role, projectRoles } = useAuth();
     const rolesHeader = useMemo(() => [role, ...(Array.isArray(projectRoles) ? projectRoles : [])]
@@ -556,6 +562,7 @@ const InvoiceView = () => {
     const canApproveCancellation = ["MD", "ADMIN", "SUPER_ADMIN"].includes(
         String(role || "").toUpperCase().replace(/^ROLE_/, "")
     );
+    const isHistoricalCancelledInvoice = invoice?.status === "CANCELLED";
     const currentUsername = localStorage.getItem("username") || "";
     const isRecordedCreator = Boolean(currentUsername)
         && String(invoice?.createdBy || "").toLowerCase() === currentUsername.toLowerCase();
@@ -566,7 +573,7 @@ const InvoiceView = () => {
     const isFinalInvoiceType = selectedType === DOC_TYPES.NORMAL || selectedType === DOC_TYPES.TAX;
     const currentPrintLayout = invoice?.printLayouts?.[selectedType];
     const isPrintLayoutLocked = isFinalInvoiceType && currentPrintLayout?.locked === true;
-    const canEditPrintLayout = !isPrintLayoutLocked;
+    const canEditPrintLayout = !isPrintLayoutLocked && !isHistoricalCancelledInvoice;
     const usesCustomLines = [PRINT_FORMATS.CUSTOM_LINES, PRINT_FORMATS.CARGILLS_CUSTOM_LINES].includes(taxPrintFormat);
     const customLinesTotal = decimalTotal(customLines.map(customLineAmount));
     const protectedSupplyValue = numberValue(invoice?.subtotal);
@@ -592,6 +599,18 @@ const InvoiceView = () => {
                 setPaymentSummary(null);
                 const invRes = await api.get(`/invoices/${id}`);
                 setInvoice(invRes.data);
+                try {
+                    const lineageRes = await api.get(`/invoices/${id}/lineage`);
+                    setIssuanceLineage(Array.isArray(lineageRes.data) ? lineageRes.data : []);
+                } catch (lineageError) {
+                    setIssuanceLineage([invRes.data]);
+                }
+                try {
+                    const reversalRes = await api.get(`/invoices/${id}/payment-reversal-requests`);
+                    setPaymentReversalRequests(Array.isArray(reversalRes.data) ? reversalRes.data : []);
+                } catch (reversalError) {
+                    setPaymentReversalRequests([]);
+                }
                 if (invRes.data.splitInvoice) {
                     const summaryRes = await api.get(`/invoices/${id}/payment-summary`);
                     setPaymentSummary(summaryRes.data);
@@ -1017,19 +1036,49 @@ const InvoiceView = () => {
 
     const cancellationHeaders = { "X-Roles": rolesHeader, "X-User": currentUsername };
 
+    const openCancellationDialog = async () => {
+        setShowCancellationModal(true);
+        setCancellationPaymentsLoading(true);
+        try {
+            const response = await api.get(`/invoices/${id}/cancellation-payment-candidates`);
+            setCancellationPaymentCandidates(response.data || []);
+            setCancellationPaymentSelections({});
+            setCancellationPaymentReasons({});
+        } catch (error) {
+            setCancellationPaymentCandidates([]);
+            toast.error(error.response?.data?.message || "Payment ownership could not be checked. Cancellation will require finance review.");
+        } finally {
+            setCancellationPaymentsLoading(false);
+        }
+    };
+
     const handleRequestCancellation = async () => {
         if (cancellationReason.trim().length < 5) {
             toast.warn("Enter a cancellation reason of at least 5 characters.");
             return;
         }
+        const paymentReversals = cancellationPaymentCandidates
+            .filter(candidate => cancellationPaymentSelections[`${candidate.paymentModel}:${candidate.paymentId}`])
+            .map(candidate => ({
+                paymentModel: candidate.paymentModel,
+                paymentId: candidate.paymentId,
+                reason: (cancellationPaymentReasons[`${candidate.paymentModel}:${candidate.paymentId}`] || "").trim(),
+            }));
+        if (paymentReversals.some(selection => selection.reason.length < 10)) {
+            toast.warn("Enter a payment reversal reason of at least 10 characters for each selected payment.");
+            return;
+        }
         setCancellationBusy(true);
         try {
             const res = await api.post(`/invoices/${id}/cancellation-request`,
-                { reason: cancellationReason.trim() }, { headers: cancellationHeaders });
+                { reason: cancellationReason.trim(), paymentReversals }, { headers: cancellationHeaders });
             setInvoice(res.data);
             setShowCancellationModal(false);
             setCancellationReason("");
-            toast.success("Cancellation submitted for MD approval");
+            const latestAttempt = res.data.cancellationAttempts?.[res.data.cancellationAttempts.length - 1];
+            toast.success(latestAttempt?.financialReviewRequired
+                ? "Cancellation submitted. Finance review is required before final approval."
+                : `Cancellation submitted for approval${latestAttempt?.paymentReversalRequestIds?.length ? " with payment reversal requests" : ""}.`);
         } catch (error) {
             toast.error(error.response?.data?.message || "Failed to request cancellation");
         } finally {
@@ -1049,13 +1098,8 @@ const InvoiceView = () => {
         try {
             const res = await api.post(`/invoices/${id}/cancellation-approval`, {}, { headers: cancellationHeaders });
             setCreditNote(res.data);
-            setInvoice(current => ({
-                ...current,
-                status: "CANCELLED",
-                creditNoteId: res.data.id,
-                cancellationApprovedBy: res.data.approvedBy,
-                cancellationApprovedAt: res.data.approvedAt,
-            }));
+            const refreshedInvoice = await api.get(`/invoices/${id}`);
+            setInvoice(refreshedInvoice.data);
             toast.success(`Credit Note ${res.data.creditNoteNumber} issued`);
         } catch (error) {
             toast.error(error.response?.data?.message || "Failed to approve cancellation");
@@ -1091,6 +1135,20 @@ const InvoiceView = () => {
             navigate(`/invoices/${id}/credit-note`);
         } catch (error) {
             toast.error(error.response?.data?.message || "Credit Note is not available");
+        }
+    };
+
+    const handleReissue = async () => {
+        if (!window.confirm(`Create a new invoice issuance using ${invoice.taxInvoiceNumber || invoice.invoiceNumber}?`)) return;
+        setCancellationBusy(true);
+        try {
+            const response = await api.post(`/invoices/${id}/reissue`);
+            toast.success(`New invoice issuance ${response.data.id} created. Complete its normal approval workflow.`);
+            navigate(`/invoices/${response.data.id}`);
+        } catch (error) {
+            toast.error(error.response?.data?.message || "Invoice reissuance could not be completed.");
+        } finally {
+            setCancellationBusy(false);
         }
     };
 
@@ -1927,6 +1985,25 @@ const InvoiceView = () => {
                         <Form.Control as="textarea" rows={4} value={cancellationReason}
                             onChange={(event) => setCancellationReason(event.target.value)} maxLength={1000} />
                     </Form.Group>
+                    {invoice.status !== "CANCELLATION_PENDING" && (
+                        <section className="mt-3" aria-labelledby="payment-reversal-selection-title">
+                            <h6 id="payment-reversal-selection-title">Payments explicitly allocated to this invoice</h6>
+                            <p className="small text-muted">Only a payment fully allocated to this invoice can be selected. Shared, unallocated, or historical receipts are not reversed automatically.</p>
+                            {cancellationPaymentsLoading ? <div role="status" className="small text-muted">Checking payment records…</div>
+                                : cancellationPaymentCandidates.length === 0 ? <div className="small text-muted">No explicitly linked payments were found. Project level unallocated receipts remain unaffected.</div>
+                                    : cancellationPaymentCandidates.map(candidate => {
+                                        const key = `${candidate.paymentModel}:${candidate.paymentId}`;
+                                        return <div className="border rounded p-2 mb-2" key={key}>
+                                            {candidate.eligible ? (
+                                                <>
+                                                    <Form.Check type="checkbox" id={`reverse-${key}`} label={`${candidate.paymentModel.replaceAll("_", " ")} · ${candidate.reference || candidate.paymentId} · LKR ${money(candidate.amount)}`} checked={!!cancellationPaymentSelections[key]} onChange={event => setCancellationPaymentSelections(current => ({ ...current, [key]: event.target.checked }))} />
+                                                    {cancellationPaymentSelections[key] && <Form.Control className="mt-2" aria-label={`Payment reversal reason ${candidate.paymentId}`} placeholder="Reason for reversing this payment (at least 10 characters)" value={cancellationPaymentReasons[key] || ""} onChange={event => setCancellationPaymentReasons(current => ({ ...current, [key]: event.target.value }))} />}
+                                                </>
+                                            ) : <div className="small"><strong>{candidate.reversed ? "Reversed payment" : "Financial review required"}</strong><div>{candidate.blocker}</div></div>}
+                                        </div>;
+                                    })}
+                        </section>
+                    )}
                     <div className="small text-muted mt-2">Credit Note amount: LKR {money(invoice.totalAmount)}</div>
                 </Modal.Body>
                 <Modal.Footer>
@@ -1961,8 +2038,9 @@ const InvoiceView = () => {
                         placeholder="Enter PO NO"
                         value={poDraft}
                         onChange={(e) => setPoDraft(e.target.value)}
+                        readOnly={isHistoricalCancelledInvoice}
                     />
-                    <Button size="sm" variant="outline-primary" onClick={handleSavePo} disabled={savingPo}>
+                    <Button size="sm" variant="outline-primary" onClick={handleSavePo} disabled={savingPo || isHistoricalCancelledInvoice}>
                         {savingPo ? "Saving..." : "Save PO"}
                     </Button>
                     <Form.Control
@@ -1971,8 +2049,9 @@ const InvoiceView = () => {
                         placeholder="Customer telephone"
                         value={customerPhoneDraft}
                         onChange={(e) => setCustomerPhoneDraft(e.target.value)}
+                        readOnly={isHistoricalCancelledInvoice}
                     />
-                    <Button size="sm" variant="outline-primary" onClick={handleSaveCustomerPhone} disabled={savingCustomerPhone}>
+                    <Button size="sm" variant="outline-primary" onClick={handleSaveCustomerPhone} disabled={savingCustomerPhone || isHistoricalCancelledInvoice}>
                         {savingCustomerPhone ? "Saving..." : "Save Tel"}
                     </Button>
                     <Form.Select
@@ -2015,22 +2094,22 @@ const InvoiceView = () => {
                             ))}
                         </Dropdown.Menu>
                     </Dropdown>
-                    {isAdmin && isFinalInvoiceType && isPrintLayoutLocked && (
+                    {isAdmin && !isHistoricalCancelledInvoice && isFinalInvoiceType && isPrintLayoutLocked && (
                         <Button size="sm" variant="outline-warning" onClick={() => setShowReopenFormatModal(true)}>
                             Reopen format
                         </Button>
                     )}
-                    {isAdmin && isFinalInvoiceType && !isPrintLayoutLocked && (
+                    {isAdmin && !isHistoricalCancelledInvoice && isFinalInvoiceType && !isPrintLayoutLocked && (
                         <Button size="sm" variant="outline-success" onClick={handleApplyPrintLayout} disabled={savingPrintLayout || (usesCustomLines && (!customLinesMatch || !customLinesSaved))}>
                             {savingPrintLayout ? "Saving Format..." : "Apply Format"}
                         </Button>
                     )}
-                    {isAdmin && (
+                    {isAdmin && !isHistoricalCancelledInvoice && (
                         <Button size="sm" variant="outline-success" onClick={handleApprovePrint} disabled={printApproved || (isFinalInvoiceType && !isPrintLayoutLocked) || invoice?.printFormatRevisionOpen === true}>
                             {printApproved ? "Print Approved" : "Approve Print"}
                         </Button>
                     )}
-                    {isAdmin && (
+                    {isAdmin && !isHistoricalCancelledInvoice && (
                         <Button size="sm" variant="outline-warning" onClick={handleRefreshInvoice} disabled={refreshingInvoice}>
                             {refreshingInvoice ? "Refreshing..." : "Refresh Invoice"}
                         </Button>
@@ -2038,7 +2117,7 @@ const InvoiceView = () => {
                     {selectedType === DOC_TYPES.TAX
                         && !["CANCELLATION_PENDING", "CANCELLED"].includes(invoice.status)
                         && (isRecordedCreator || isAdmin) && (
-                        <Button size="sm" variant="outline-danger" onClick={() => setShowCancellationModal(true)}>
+                        <Button size="sm" variant="outline-danger" onClick={openCancellationDialog}>
                             Request Cancellation
                         </Button>
                     )}
@@ -2047,13 +2126,18 @@ const InvoiceView = () => {
                             <Button size="sm" variant="danger" onClick={handleApproveCancellation} disabled={cancellationBusy}>
                                 {cancellationBusy ? "Processing..." : "Approve Cancellation"}
                             </Button>
-                            <Button size="sm" variant="outline-danger" onClick={() => setShowCancellationModal(true)} disabled={cancellationBusy}>
+                            <Button size="sm" variant="outline-danger" onClick={openCancellationDialog} disabled={cancellationBusy}>
                                 Reject
                             </Button>
                         </>
                     )}
                     {invoice.status === "CANCELLED" && invoice.creditNoteId && (
                         <Button size="sm" variant="outline-dark" onClick={openCreditNote}>View Credit Note</Button>
+                    )}
+                    {selectedType === DOC_TYPES.TAX && invoice.status === "CANCELLED" && (isRecordedCreator || isAdmin) && (
+                        <Button size="sm" variant="outline-primary" onClick={handleReissue} disabled={cancellationBusy}>
+                            Reissue invoice number
+                        </Button>
                     )}
                     <Button
                         variant="primary"
@@ -2067,6 +2151,59 @@ const InvoiceView = () => {
                     </Button>
                 </div>
             </div>
+
+            {(invoice.cancellationAttempts?.length > 0 || invoice.cancellationRequestedAt) && (
+                <section className="border rounded p-3 mt-3" aria-labelledby="invoice-cancellation-history-title">
+                    <h6 id="invoice-cancellation-history-title" className="mb-2">Cancellation history</h6>
+                    <div className="d-flex flex-column gap-2">
+                        {(invoice.cancellationAttempts?.length > 0 ? invoice.cancellationAttempts : [{
+                            id: "legacy-cancellation",
+                            reason: invoice.cancellationReason,
+                            requestedBy: invoice.cancellationRequestedBy,
+                            requestedAt: invoice.cancellationRequestedAt,
+                            outcome: invoice.status === "CANCELLED" ? "APPROVED" : invoice.status === "CANCELLATION_PENDING" ? "PENDING" : "REJECTED",
+                            decidedBy: invoice.cancellationApprovedBy || invoice.cancellationRejectedBy,
+                            decidedAt: invoice.cancellationApprovedAt || invoice.cancellationRejectedAt,
+                            rejectionReason: invoice.cancellationRejectionReason,
+                            creditNoteNumber: creditNote?.creditNoteNumber,
+                        }]).map((attempt, index) => (
+                            <div className="small border-top pt-2" key={attempt.id || `cancellation-${index}`}>
+                                <div className="d-flex flex-wrap gap-2 align-items-center">
+                                    <strong>{attempt.outcome || "REQUESTED"}</strong>
+                                    <span>Requested by {attempt.requestedBy || "Unknown"}</span>
+                                    <span>{attempt.requestedAt ? new Date(attempt.requestedAt).toLocaleString() : "Time unavailable"}</span>
+                                </div>
+                                {attempt.reason && <div>Reason: {attempt.reason}</div>}
+                                {attempt.decidedAt && <div>Decision by {attempt.decidedBy || "Unknown"} · {new Date(attempt.decidedAt).toLocaleString()}</div>}
+                                {attempt.rejectionReason && <div>Rejection reason: {attempt.rejectionReason}</div>}
+                                {attempt.creditNoteNumber && <div>Credit Note: {attempt.creditNoteNumber}</div>}
+                                {(attempt.paymentReversalRequestIds || []).length > 0 && <div className="mt-2">
+                                    <strong>Associated payment reversals</strong>
+                                    {paymentReversalRequests.filter(request => request.cancellationAttemptId === attempt.id).map(request => <div className="border rounded p-2 mt-1" key={request.id}>
+                                        <span>{request.paymentReference || request.paymentId} · LKR {money(request.amount)} · {request.status}</span>
+                                        <div>Requested by {request.requestedBy || "Unknown"} · {request.requestedAt ? new Date(request.requestedAt).toLocaleString() : "Time unavailable"} · Reason: {request.requestReason}</div>
+                                        {request.decidedAt && <div>Decision by {request.decidedBy || "Unknown"} · {new Date(request.decidedAt).toLocaleString()}</div>}
+                                        {request.rejectionReason && <div>Decision note: {request.rejectionReason}</div>}
+                                        {request.reversalJournalEntryId && <div>Reversal journal: {request.reversalJournalEntryId}</div>}
+                                    </div>)}
+                                </div>}
+                            </div>
+                        ))}
+                    </div>
+                </section>
+            )}
+
+            {issuanceLineage.length > 1 && (
+                <section className="border rounded p-3 mt-3" aria-labelledby="invoice-issuance-lineage-title">
+                    <h6 id="invoice-issuance-lineage-title" className="mb-2">Invoice issuance lineage</h6>
+                    <ol className="mb-0">
+                        {issuanceLineage.map((issuance, index) => <li key={issuance.id}>
+                            <Link to={`/invoices/${issuance.id}`}>Issuance {issuance.issuanceSequence || index + 1} · {issuance.status}</Link>
+                            <span className="text-muted"> — {issuance.createdBy || "Unknown actor"}, {issuance.createdAt ? new Date(issuance.createdAt).toLocaleString() : "time unavailable"} · ID {issuance.id}</span>
+                        </li>)}
+                    </ol>
+                </section>
+            )}
 
             {usesCustomLines && (
                 <section className="no-print mb-3 border rounded p-3 bg-light" aria-labelledby="custom-lines-title">
@@ -2305,10 +2442,11 @@ const InvoiceView = () => {
                         rows={3}
                         value={notesDraft}
                         onChange={(e) => setNotesDraft(e.target.value)}
+                        readOnly={isHistoricalCancelledInvoice}
                         placeholder="Type any extra information to print on the tax invoice"
                     />
                     <div className="mt-2 text-end">
-                        <Button size="sm" variant="outline-primary" onClick={handleSaveNotes} disabled={savingNotes}>
+                        <Button size="sm" variant="outline-primary" onClick={handleSaveNotes} disabled={savingNotes || isHistoricalCancelledInvoice}>
                             {savingNotes ? "Saving..." : "Save Additional Information"}
                         </Button>
                     </div>

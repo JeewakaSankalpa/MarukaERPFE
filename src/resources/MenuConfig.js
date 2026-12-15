@@ -130,6 +130,9 @@ export const MenuConfig = [
             { id: "finance.expenses", title: "Expenses", path: "/finance/expenses" },
             { id: "finance.migration", title: "Migration", path: "/finance/migration" },
             { id: "finance.income", title: "Income", path: "/finance/income" },
+            { id: "finance.cancelled_invoices", title: "Cancelled Invoices Register", path: "/finance/cancelled-invoices" },
+            { id: "finance.credit_notes", title: "Credit Notes Register", path: "/finance/credit-notes" },
+            { id: "finance.payment_reversal_requests", title: "Payment Reversal Requests", path: "/finance/payment-reversal-requests", adminOnly: true },
             { id: "finance.accounts", title: "Chart of Accounts", path: "/finance/accounts" }, // NEW
             { id: "finance.journals", title: "Journal Entries", path: "/finance/journals" },  // NEW
             { id: "finance.approvals", title: "Petty Cash Approvals", path: "/finance/petty-cash-approvals" },

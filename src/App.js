@@ -89,6 +89,7 @@ import TaxPage from './components/finance/TaxPage';
 import LoanManagement from './components/finance/LoanManagement';
 import FinanceReportsPage from './components/finance/FinanceReportsPage';
 import IncomePage from './components/finance/IncomePage';
+import InvoiceFinancialRegisters from './components/finance/InvoiceFinancialRegisters';
 import AccountsPage from './components/finance/AccountsPage';
 import JournalEntryList from './components/finance/JournalEntryList';
 import PettyCashApprovalPage from './components/finance/PettyCashApprovalPage';
@@ -416,6 +417,9 @@ function App() {
                         <Route path="/finance/loans" element={<LoanManagement />} />
                         <Route path="/finance/loans" element={<LoanManagement />} />
                         <Route path="/finance/income" element={<IncomePage />} />
+                        <Route path="/finance/cancelled-invoices" element={<InvoiceFinancialRegisters register="cancelled-invoices" />} />
+                        <Route path="/finance/credit-notes" element={<InvoiceFinancialRegisters register="credit-notes" />} />
+                        <Route path="/finance/payment-reversal-requests" element={<InvoiceFinancialRegisters register="payment-reversal-requests" />} />
                         <Route path="/finance/reports" element={<FinanceReportsPage />} />
                         <Route path="/finance/migration" element={<MigrationPayablesPage />} />
                         <Route path="/finance/migration-payables" element={<MigrationPayablesPage />} />

@@ -10,12 +10,8 @@ const money = (value) => Number(value || 0).toLocaleString("en-US", {
 });
 
 const date = (value) => value ? new Date(value).toLocaleDateString("en-GB") : "-";
-const taxInvoiceNumber = (value) => {
-    const raw = String(value || "");
-    if (raw.startsWith("MT/INV/")) return raw;
-    const suffix = raw.match(/(\d+)\s*$/)?.[1];
-    return suffix ? `MT/INV/${suffix}` : raw;
-};
+// Credit Notes preserve the exact displayed number of the invoice issuance.
+const taxInvoiceNumber = (value) => value || "—";
 
 export default function CreditNoteView() {
     const { id } = useParams();

@@ -52,6 +52,7 @@ const ProjectFinanceTab = ({ projectId, currency = 'LKR' }) => {
     const [expenses, setExpenses] = useState([]);
     const [requests, setRequests] = useState([]);
     const [payments, setPayments] = useState([]);
+    const [projectInvoices, setProjectInvoices] = useState([]);
     const [bankAccounts, setBankAccounts] = useState([]);
     const [inventoryItems, setInventoryItems] = useState([]);
 
@@ -97,6 +98,16 @@ const ProjectFinanceTab = ({ projectId, currency = 'LKR' }) => {
         } catch (e) { console.error(e); }
     }, [projectId]);
 
+    const fetchProjectInvoices = useCallback(async () => {
+        try {
+            const response = await api.get(`/invoices/by-project/${projectId}`);
+            setProjectInvoices((response.data || []).filter(invoice => !['CANCELLED', 'CANCELLATION_PENDING'].includes(invoice.status)));
+        } catch (error) {
+            console.error('Failed to fetch project invoices for payment allocation', error);
+            setProjectInvoices([]);
+        }
+    }, [projectId]);
+
     const fetchBankAccounts = useCallback(async () => {
         try {
             const res = await api.get('/finance/accounts');
@@ -111,10 +122,11 @@ const ProjectFinanceTab = ({ projectId, currency = 'LKR' }) => {
             fetchAccount();
             fetchRequests();
             fetchPayments();
+            fetchProjectInvoices();
             fetchExpenses();
             fetchInventory();
         }
-    }, [projectId, fetchAccount, fetchRequests, fetchExpenses, fetchInventory, fetchPayments]);
+    }, [projectId, fetchAccount, fetchRequests, fetchExpenses, fetchInventory, fetchPayments, fetchProjectInvoices]);
 
     // --- Derived totals ---
     const totalPettyCashExpenses = expenses.reduce((s, e) => s + (parseFloat(e.amount) || 0), 0);
@@ -158,6 +170,10 @@ const ProjectFinanceTab = ({ projectId, currency = 'LKR' }) => {
         formData.append('paidAt', paidAtStr);
         formData.append('note', values.note || '');
         formData.append('paymentAccountId', selectedPaymentAccount.id);
+        const invoiceId = values.invoiceId;
+        if (invoiceId) {
+            formData.append('invoiceAllocations', JSON.stringify([{ invoiceId, amount: Number(values.amount) }]));
+        }
         formData.append('file', payFileList[0].originFileObj || payFileList[0]);
 
         try {
@@ -171,6 +187,7 @@ const ProjectFinanceTab = ({ projectId, currency = 'LKR' }) => {
             setSelectedPaymentAccount(null);
             fetchAccount();
             fetchPayments();
+            fetchProjectInvoices();
         } catch (e) {
             toast.error('Failed to record payment');
         } finally {
@@ -324,6 +341,10 @@ const ProjectFinanceTab = ({ projectId, currency = 'LKR' }) => {
                 </Row>
             )}
 
+            <div className="d-flex flex-wrap gap-2 mb-2">
+                <a className="btn btn-sm btn-outline-primary" href={`/finance/cancelled-invoices?projectId=${encodeURIComponent(projectId)}`}>Cancelled invoices for this project</a>
+                <a className="btn btn-sm btn-outline-primary" href={`/finance/credit-notes?projectId=${encodeURIComponent(projectId)}`}>Credit Notes for this project</a>
+            </div>
             <Tabs defaultActiveKey="1">
                 {/* --- Fund Requests --- */}
                 <TabPane tab="Fund Requests" key="1">
@@ -373,17 +394,18 @@ const ProjectFinanceTab = ({ projectId, currency = 'LKR' }) => {
                         rowKey="id"
                         size="small"
                         columns={[
-                            { title: 'Date', dataIndex: 'paidAt', render: d => new Date(d).toLocaleDateString() },
+                            { title: 'Date', render: (_, p) => { const date = p.paidAt || p.paymentDate; return date ? new Date(date).toLocaleDateString() : '—'; } },
                             { title: 'Amount', dataIndex: 'amount', render: (v, p) => <span style={{ textDecoration: p.reversed ? 'line-through' : 'none' }}>{fmtAmt(v, currency)}</span> },
-                            { title: 'Note', dataIndex: 'note' },
+                            { title: 'Reference', render: (_, p) => p.note || p.reference || '—' },
                             {
                                 title: 'Slip', dataIndex: 'fileUrl', render: url => url ? (
                                     <Button type="link" icon={<FileTextOutlined />} onClick={() => window.open(url, '_blank')}>View</Button>
                                 ) : '-'
                             },
                             { title: 'Added By', dataIndex: 'createdBy' },
-                            { title: 'Status', render: (_, p) => p.reversed ? <Tag color="red">Reversed</Tag> : <Tag color="green">Active</Tag> },
-                            { title: 'Reversal Audit', render: (_, p) => p.reversed ? <div><strong>{p.reversedBy}</strong><br />{new Date(p.reversedAt).toLocaleString()}<br />{p.reversalReason}<br /><span className="text-muted">IP: {p.reversalIpAddress || '-'} · Device: {p.reversalDeviceId || '-'}</span></div> : '-' },
+                            { title: 'Allocation / Status', render: (_, p) => <div><Tag color={p.reversed ? 'red' : 'green'}>{p.reversed ? 'Reversed' : 'Active'}</Tag><div className="small text-muted">{p.allocationStatus || 'UNKNOWN'}</div></div> },
+                            { title: 'Invoice allocation', render: (_, p) => (p.invoiceAllocations || []).length ? (p.invoiceAllocations || []).map(line => <div key={line.invoiceId}><a href={`/invoices/${line.invoiceId}`}>{line.invoiceId}</a> · {fmtAmt(line.amount, currency)}</div>) : <span className="text-muted">Project level / ownership unverified</span> },
+                            { title: 'Reversal Audit', render: (_, p) => p.reversed ? <div><strong>{p.reversedBy || '—'}</strong><br />{p.reversedAt ? new Date(p.reversedAt).toLocaleString() : '—'}<br />{p.reversalReason || '—'}<br /><span className="text-muted">Journal: {p.reversalJournalEntryId || 'missing'}</span></div> : '-' },
                             { title: 'Action', render: (_, p) => canReversePayments && !p.reversed ? <Button danger size="small" icon={<UndoOutlined />} onClick={() => setReversalPayment(p)}>Reverse</Button> : null }
                         ]}
                     />
@@ -562,6 +584,13 @@ const ProjectFinanceTab = ({ projectId, currency = 'LKR' }) => {
                     <Form.Item name="note" label="Reference (Check No, Bank Ref, etc.)" rules={[{ required: true, message: 'Please provide a reference number' }]}>
                         <Input placeholder="e.g., Check #123456" />
                     </Form.Item>
+                    <Form.Item name="invoiceId" label="Invoice allocation (optional)">
+                        <Select allowClear placeholder="Leave blank for project-level unallocated funds" options={projectInvoices.map(invoice => ({
+                            value: invoice.id,
+                            label: `${invoice.taxInvoiceNumber || invoice.invoiceNumber || invoice.id} · ${invoice.status} · LKR ${Number(invoice.totalAmount || 0).toLocaleString()}`
+                        }))} />
+                    </Form.Item>
+                    <div className="small text-muted mb-3">An invoice allocation assigns the full receipt amount to one invoice. Shared or partial allocations require separate finance review before cancellation.</div>
                     <Form.Item label="Payment Slip" required>
                         <Upload
                             beforeUpload={file => { setPayFileList([file]); return false; }}
