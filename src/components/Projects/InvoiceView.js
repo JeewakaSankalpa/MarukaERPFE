@@ -7,6 +7,7 @@ import "react-toastify/dist/ReactToastify.css";
 import logo from "../../assets/logo.jpeg";
 import { useAuth } from "../../context/AuthContext";
 import { confirmAction } from "../../utils/brandedDialogs";
+import { invoicePaymentDisplay } from "./invoicePaymentDisplay";
 
 const money = (value) => Number(value || 0).toLocaleString("en-US", {
     minimumFractionDigits: 2,
@@ -611,9 +612,14 @@ const InvoiceView = () => {
                 } catch (reversalError) {
                     setPaymentReversalRequests([]);
                 }
-                if (invRes.data.splitInvoice) {
-                    const summaryRes = await api.get(`/invoices/${id}/payment-summary`);
-                    setPaymentSummary(summaryRes.data);
+                if (invRes.data.status !== "CANCELLED") {
+                    try {
+                        const summaryRes = await api.get(`/invoices/${id}/payment-summary`);
+                        setPaymentSummary(summaryRes.data);
+                    } catch (summaryError) {
+                        if (invRes.data.splitInvoice) throw summaryError;
+                        // The invoice response also contains the authoritative paid amount.
+                    }
                 }
                 setPoDraft(invRes.data.poNumber || "");
                 setNotesDraft(invRes.data.notes || "");
@@ -842,7 +848,7 @@ const InvoiceView = () => {
     const handleRefreshInvoice = async () => {
         if (!await confirmAction({
             title: "Refresh invoice",
-            message: "Refresh this invoice from the current project, quotation, estimation, and payment records?",
+            message: "Refresh this invoice and allocate eligible advances to this issuance? Ambiguous payments require finance review.",
             confirmLabel: "Refresh invoice",
             tone: "warning",
         })) return;
@@ -859,6 +865,7 @@ const InvoiceView = () => {
                 res = await api.patch(`/invoices/${id}/refresh`, {}, refreshConfig);
             }
             setInvoice(res.data);
+            setPaymentSummary(invoicePaymentDisplay(res.data));
             setPoDraft(res.data.poNumber || "");
             setNotesDraft(res.data.notes || "");
             setCustomerPhoneDraft(res.data.customerPhoneSnapshot || getCustomerPhone(customer) || "");
@@ -1154,7 +1161,7 @@ const InvoiceView = () => {
 
     if (loading) return <div className="text-center p-5"><Spinner animation="border" /></div>;
     if (!invoice) return <div className="text-center p-5">Invoice not found.</div>;
-    if (invoice.splitInvoice && !paymentSummary) {
+    if (invoice.splitInvoice && invoice.status !== "CANCELLED" && !paymentSummary) {
         return <div className="text-center p-5">Could not load this invoice's payment allocation. Please reload before printing.</div>;
     }
 
@@ -1172,10 +1179,11 @@ const InvoiceView = () => {
     const invoiceNo = buildDisplayInvoiceNumber(rawDocumentNumber || fallbackDocumentNumber, selectedType);
     const inquiryRef = project?.referenceNumber || project?.inquiryNumber || project?.id || invoice.projectId || "-";
     const jobRef = project?.jobNumber || "-";
-    const totalReceived = numberValue(invoice.splitInvoice ? paymentSummary.paidAmount : invoice.paidAmount);
-    const displayStatus = invoice.splitInvoice
-        && !["CANCELLED", "CANCELLATION_PENDING"].includes(invoice.status)
-        ? (numberValue(paymentSummary.balanceDue) === 0 ? "PAID" : totalReceived > 0 ? "PARTIALLY_PAID" : invoice.status)
+    const paymentDisplay = invoicePaymentDisplay(invoice, paymentSummary);
+    const totalReceived = paymentDisplay.paidAmount;
+    const displayStatus = ["PENDING", "PARTIALLY_PAID", "PAID"].includes(invoice.status)
+        && paymentDisplay.balanceDue !== null
+        ? (totalReceived <= 0 ? "PENDING" : paymentDisplay.balanceDue === 0 ? "PAID" : "PARTIALLY_PAID")
         : invoice.status;
     const sourceVatTotal = numberValue(estimation?.computedVatAmount);
     const sourceOtherTaxTotal = numberValue(estimation?.computedTaxAmount);
@@ -1362,10 +1370,12 @@ const InvoiceView = () => {
         : storedVatTotal;
     const printedOtherTaxTotal = storedOtherTaxTotal;
     const printedTaxTotal = decimalTotal([printedVatTotal, printedOtherTaxTotal]);
-    const printedDocumentTotal = isTaxInvoice && pricedTaxLineRows.length && !hasSourceDocumentTotal
+    const calculatedDocumentTotal = isTaxInvoice && pricedTaxLineRows.length && !hasSourceDocumentTotal
         ? decimalTotal([printedSubtotal, printedVatTotal, printedOtherTaxTotal])
         : storedDocumentTotal;
-    const balanceDue = Math.max(printedDocumentTotal - totalReceived, 0);
+    const printedDocumentTotal = !isProforma && paymentDisplay.invoiceTotal !== null
+        ? paymentDisplay.invoiceTotal : calculatedDocumentTotal;
+    const balanceDue = paymentDisplay.balanceDue ?? Math.max(printedDocumentTotal - totalReceived, 0);
     const showTaxLineColumns = usesCustomLines ? {
         code: true,
         qty: true,
@@ -1931,7 +1941,7 @@ const InvoiceView = () => {
                                         {previewOptions.showDiscount && invoiceDiscountAmount > 0.004 && <div className="d-flex justify-content-between"><span>Discount</span><span>-{money(invoiceDiscountAmount)}</span></div>}
                                         {(previewOptions.showVat || previewOptions.showOtherTax) && <div className="d-flex justify-content-between"><span>Tax</span><span>{money(numberValue(previewPrintEntry.vatAmount ?? storedVatTotal) + numberValue(previewPrintEntry.taxAmount ?? storedOtherTaxTotal))}</span></div>}
                                         {previewOptions.showTotalAmount && <div className="d-flex justify-content-between fw-bold"><span>Total</span><span>{money(previewPrintEntry.totalAmount ?? printedDocumentTotal)}</span></div>}
-                                        {previewOptions.showTotalDue && <div className="d-flex justify-content-between fw-bold border-top mt-2 pt-2"><span>Total Due</span><span>{money(balanceDue)}</span></div>}
+                                        {previewOptions.showTotalDue && <div className="d-flex justify-content-between fw-bold border-top mt-2 pt-2"><span>Current invoice balance</span><span>{money(balanceDue)}</span></div>}
                                     </div>
                                 </div>
                             </div>

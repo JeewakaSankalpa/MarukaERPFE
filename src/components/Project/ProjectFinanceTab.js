@@ -7,6 +7,7 @@ import { DollarOutlined, BankOutlined, PlusOutlined, UploadOutlined, ArrowUpOutl
 import api from '../../api/api';
 import ProjectFinancialReport from '../finance/ProjectFinancialReport';
 import PaymentAccountPicker from '../ReusableComponents/PaymentAccountPicker';
+import ProjectInvoiceRegisterLinks from './ProjectInvoiceRegisterLinks';
 
 const { TabPane } = Tabs;
 
@@ -342,8 +343,7 @@ const ProjectFinanceTab = ({ projectId, currency = 'LKR' }) => {
             )}
 
             <div className="d-flex flex-wrap gap-2 mb-2">
-                <a className="btn btn-sm btn-outline-primary" href={`/finance/cancelled-invoices?projectId=${encodeURIComponent(projectId)}`}>Cancelled invoices for this project</a>
-                <a className="btn btn-sm btn-outline-primary" href={`/finance/credit-notes?projectId=${encodeURIComponent(projectId)}`}>Credit Notes for this project</a>
+                <ProjectInvoiceRegisterLinks projectId={projectId} />
             </div>
             <Tabs defaultActiveKey="1">
                 {/* --- Fund Requests --- */}

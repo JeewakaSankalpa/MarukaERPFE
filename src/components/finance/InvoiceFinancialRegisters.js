@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Badge, Button, Form, Table } from 'react-bootstrap';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import { toast } from 'react-toastify';
@@ -15,6 +15,7 @@ export const normalizeCreditNoteRegisterRow = note => {
         ...note,
         id: note?.id || note?._id || note?.creditNoteId || null,
         invoiceId,
+        projectId: note?.projectId || note?.originalProjectId || null,
         creditNoteNumber: note?.creditNoteNumber || note?.number || null,
         taxInvoiceNumber: note?.taxInvoiceNumber || note?.invoiceNumber || null,
         issuanceSequence: note?.issuanceSequence ?? note?.invoiceIssuanceSequence ?? null,
@@ -30,13 +31,16 @@ export default function InvoiceFinancialRegisters({ register: registerProp }) {
     const params = useParams();
     const location = useLocation();
     const projectFilter = new URLSearchParams(location.search).get('projectId');
+    const projectSearch = projectFilter ? `?${new URLSearchParams({ projectId: projectFilter })}` : '';
     const register = registerProp || params.register || 'cancelled-invoices';
     const { role } = useAuth();
     const isAdmin = ['ADMIN', 'SUPER_ADMIN'].includes(String(role || '').toUpperCase().replace(/^ROLE_/, ''));
     const [rows, setRows] = useState([]);
     const [query, setQuery] = useState('');
     const [loading, setLoading] = useState(false);
+    const [unmatchedNotes, setUnmatchedNotes] = useState(0);
     const [rejectionReasons, setRejectionReasons] = useState({});
+    const requestSequence = useRef(0);
 
     const config = useMemo(() => ({
         'cancelled-invoices': { title: 'Cancelled Invoices Register', endpoint: '/invoices/cancelled' },
@@ -46,19 +50,45 @@ export default function InvoiceFinancialRegisters({ register: registerProp }) {
 
     const load = useCallback(async () => {
         if (register === 'payment-reversal-requests' && !isAdmin) return;
+        const request = ++requestSequence.current;
         setLoading(true);
+        setUnmatchedNotes(0);
         try {
             const response = await api.get(config.endpoint);
-            setRows(Array.isArray(response.data) ? response.data : []);
+            let records = Array.isArray(response.data) ? response.data : [];
+            if (register === 'credit-notes' && projectFilter) {
+                const invoices = new Map();
+                records = await Promise.all(records.map(async raw => {
+                    const note = normalizeCreditNoteRegisterRow(raw);
+                    if (note.projectId || !note.invoiceId) return note;
+                    if (!invoices.has(note.invoiceId)) {
+                        invoices.set(note.invoiceId, api.get('/invoices/' + encodeURIComponent(note.invoiceId))
+                            .then(result => result.data).catch(() => null));
+                    }
+                    const invoice = await invoices.get(note.invoiceId);
+                    return invoice?.id === note.invoiceId && invoice.projectId
+                        ? { ...note, projectId: invoice.projectId } : note;
+                }));
+            }
+            if (request !== requestSequence.current) return;
+            if (register === 'credit-notes' && projectFilter) {
+                setUnmatchedNotes(records.filter(note => !note.projectId).length);
+            }
+            setRows(records);
         } catch (error) {
+            if (request !== requestSequence.current) return;
             setRows([]);
             toast.error(error.response?.data?.message || 'Financial records could not be loaded.');
         } finally {
-            setLoading(false);
+            if (request === requestSequence.current) setLoading(false);
         }
-    }, [config.endpoint, isAdmin, register]);
+    }, [config.endpoint, isAdmin, register, projectFilter]);
 
-    useEffect(() => { load(); }, [load]);
+    useEffect(() => {
+        setRows([]);
+        load();
+        return () => { requestSequence.current += 1; };
+    }, [load]);
 
     const normalizedQuery = query.trim().toLowerCase();
     const displayRows = register === 'credit-notes' ? rows.map(normalizeCreditNoteRegisterRow) : rows;
@@ -92,14 +122,15 @@ export default function InvoiceFinancialRegisters({ register: registerProp }) {
                 </div>
             </header>
             <nav className="d-flex flex-wrap gap-2 mb-3" aria-label="Financial registers">
-                <Link className={`btn btn-sm ${register === 'cancelled-invoices' ? 'btn-primary' : 'btn-outline-primary'}`} to="/finance/cancelled-invoices">Cancelled invoices</Link>
-                <Link className={`btn btn-sm ${register === 'credit-notes' ? 'btn-primary' : 'btn-outline-primary'}`} to="/finance/credit-notes">Credit notes</Link>
-                {isAdmin && <Link className={`btn btn-sm ${register === 'payment-reversal-requests' ? 'btn-primary' : 'btn-outline-primary'}`} to="/finance/payment-reversal-requests">Payment reversal requests</Link>}
+                <Link className={`btn btn-sm ${register === 'cancelled-invoices' ? 'btn-primary' : 'btn-outline-primary'}`} to={`/finance/cancelled-invoices${projectSearch}`}>Cancelled invoices</Link>
+                <Link className={`btn btn-sm ${register === 'credit-notes' ? 'btn-primary' : 'btn-outline-primary'}`} to={`/finance/credit-notes${projectSearch}`}>Credit notes</Link>
+                {isAdmin && <Link className={`btn btn-sm ${register === 'payment-reversal-requests' ? 'btn-primary' : 'btn-outline-primary'}`} to={`/finance/payment-reversal-requests${projectSearch}`}>Payment reversal requests</Link>}
             </nav>
             <Form.Group className="mb-3" controlId="invoice-register-search">
                 <Form.Label>Search records{projectFilter ? ` · Project ${projectFilter}` : ''}</Form.Label>
                 <Form.Control value={query} onChange={event => setQuery(event.target.value)} placeholder="Invoice, credit note, project, customer, requester…" />
             </Form.Group>
+            {unmatchedNotes > 0 && <div role="alert" className="alert alert-warning">Some credit notes could not be matched to a project. Open the full register or review their invoice links.</div>}
             {register === 'payment-reversal-requests' && !isAdmin ? <div role="alert" className="alert alert-warning">Only administrators can review payment reversal requests.</div> : (
                 <div className="table-responsive border rounded bg-white">
                     <Table hover responsive className="align-middle mb-0">
