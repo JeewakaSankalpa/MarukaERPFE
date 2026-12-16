@@ -1,5 +1,5 @@
 import dayjs from 'dayjs';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Card, Row, Col, Statistic, Button, Table, Badge, Spin, Modal, Form, Input, InputNumber, Upload, Tabs, Select, Tag, Divider, DatePicker } from 'antd';
 import { toast, ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
@@ -48,6 +48,13 @@ const ProjectFinanceTab = ({ projectId, currency = 'LKR' }) => {
     const [transactionHistoryVersion, setTransactionHistoryVersion] = useState(0);
     const userRole = (localStorage.getItem('role') || '').toUpperCase();
     const canReversePayments = userRole === 'ADMIN' || userRole === 'SUPER_ADMIN';
+    const canAllocatePayments = canReversePayments;
+    const [allocationOptions, setAllocationOptions] = useState([]);
+    const [allocationPayment, setAllocationPayment] = useState(null);
+    const [allocationSaving, setAllocationSaving] = useState(false);
+    const [allocationForm] = Form.useForm();
+    const selectedAllocationInvoice = Form.useWatch('invoiceId', allocationForm);
+    const allocationRequestId = useRef(null);
 
     // Lists
     const [expenses, setExpenses] = useState([]);
@@ -97,7 +104,16 @@ const ProjectFinanceTab = ({ projectId, currency = 'LKR' }) => {
             const res = await api.get(`/project-accounts/${projectId}/payments`);
             setPayments(res.data || []);
         } catch (e) { console.error(e); }
-    }, [projectId]);
+        if (canAllocatePayments) {
+            try {
+                const res = await api.get(`/invoices/by-project/${projectId}/allocation-payments`);
+                setAllocationOptions(res.data || []);
+            } catch (e) {
+                setAllocationOptions([]);
+                toast.error(e.response?.data?.message || 'Payment allocation availability could not be loaded.');
+            }
+        }
+    }, [projectId, canAllocatePayments]);
 
     const fetchProjectInvoices = useCallback(async () => {
         try {
@@ -133,6 +149,46 @@ const ProjectFinanceTab = ({ projectId, currency = 'LKR' }) => {
     const totalPettyCashExpenses = expenses.reduce((s, e) => s + (parseFloat(e.amount) || 0), 0);
     const totalConsumedValue = inventoryItems.reduce((s, i) => s + (parseFloat(i.totalConsumedValue) || 0), 0);
     const totalProjectExpenses = totalPettyCashExpenses + totalConsumedValue;
+    const allocationInvoices = projectInvoices.filter(invoice => {
+        const type = String(invoice.downloadDocumentType || '').toLowerCase();
+        const final = type ? ['tax', 'normal', 'invoice', 'inv', 'tax-invoice', 'tax_invoice'].includes(type)
+            : Boolean(invoice.taxInvoiceNumber || invoice.normalInvoiceNumber);
+        return final && !['CANCELLED', 'CANCELLATION_PENDING'].includes(invoice.status)
+            && Math.round((Number(invoice.totalAmount || 0) - Number(invoice.paidAmount || 0)) * 100) > 0;
+    });
+    const selectedInvoice = allocationInvoices.find(invoice => invoice.id === selectedAllocationInvoice);
+    const outstanding = invoice => Math.max(0, Math.round((Number(invoice?.totalAmount || 0) - Number(invoice?.paidAmount || 0)) * 100) / 100);
+    const paymentRows = [
+        ...payments.map(payment => ({ ...payment, paymentModel: 'PAYMENT_RECORD',
+            allocationOption: allocationOptions.find(option => option.model === 'PAYMENT_RECORD' && option.id === payment.id) })),
+        ...allocationOptions.filter(option => option.model === 'PROJECT_PAYMENT').map(option => ({
+            ...option, paymentModel: option.model, paidAt: option.receivedAt, allocationOption: option
+        }))
+    ];
+    const openAllocation = payment => {
+        allocationForm.resetFields();
+        allocationRequestId.current = window.crypto?.randomUUID?.() || `allocation-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        setAllocationPayment(payment.allocationOption);
+    };
+    const handleAllocate = async values => {
+        if (!allocationPayment || allocationSaving) return;
+        setAllocationSaving(true);
+        try {
+            await api.post(`/invoices/${values.invoiceId}/payment-allocations`, {
+                projectId, paymentId: allocationPayment.id, paymentModel: allocationPayment.model,
+                amount: values.amount, requestId: allocationRequestId.current
+            });
+            toast.success('Existing payment allocated.');
+            setAllocationPayment(null);
+            allocationForm.resetFields();
+            await Promise.all([fetchPayments(), fetchProjectInvoices(), fetchAccount()]);
+            setTransactionHistoryVersion(version => version + 1);
+        } catch (error) {
+            toast.error(error.response?.data?.message || 'Allocation could not be confirmed. Retry with the same details.');
+        } finally {
+            setAllocationSaving(false);
+        }
+    };
 
     const handleRequestFunds = async (values) => {
         setRequestLoading(true);
@@ -390,8 +446,8 @@ const ProjectFinanceTab = ({ projectId, currency = 'LKR' }) => {
                 </TabPane>
                 <TabPane tab="Payments (Income)" key="4">
                     <Table
-                        dataSource={payments}
-                        rowKey="id"
+                        dataSource={paymentRows}
+                        rowKey={payment => `${payment.paymentModel}:${payment.id}`}
                         size="small"
                         columns={[
                             { title: 'Date', render: (_, p) => { const date = p.paidAt || p.paymentDate; return date ? new Date(date).toLocaleDateString() : '—'; } },
@@ -406,7 +462,16 @@ const ProjectFinanceTab = ({ projectId, currency = 'LKR' }) => {
                             { title: 'Allocation / Status', render: (_, p) => <div><Tag color={p.reversed ? 'red' : 'green'}>{p.reversed ? 'Reversed' : 'Active'}</Tag><div className="small text-muted">{p.allocationStatus || 'UNKNOWN'}</div></div> },
                             { title: 'Invoice allocation', render: (_, p) => (p.invoiceAllocations || []).length ? (p.invoiceAllocations || []).map(line => <div key={line.invoiceId}><a href={`/invoices/${line.invoiceId}`}>{line.invoiceId}</a> · {fmtAmt(line.amount, currency)}</div>) : <span className="text-muted">Project level / ownership unverified</span> },
                             { title: 'Reversal Audit', render: (_, p) => p.reversed ? <div><strong>{p.reversedBy || '—'}</strong><br />{p.reversedAt ? new Date(p.reversedAt).toLocaleString() : '—'}<br />{p.reversalReason || '—'}<br /><span className="text-muted">Journal: {p.reversalJournalEntryId || 'missing'}</span></div> : '-' },
-                            { title: 'Action', render: (_, p) => canReversePayments && !p.reversed ? <Button danger size="small" icon={<UndoOutlined />} onClick={() => setReversalPayment(p)}>Reverse</Button> : null }
+                            { title: 'Available to allocate', render: (_, p) => p.allocationOption?.issue
+                                ? <span className="text-muted">{p.allocationOption.issue}</span>
+                                : p.allocationOption ? fmtAmt(p.allocationOption.availableAmount, currency) : '—' },
+                            { title: 'Action', render: (_, p) => <div className="d-flex gap-1 flex-wrap">
+                                {canAllocatePayments && !p.reversed && p.allocationOption && !p.allocationOption.issue
+                                    && Number(p.allocationOption.availableAmount) > 0
+                                    && <Button size="small" onClick={() => openAllocation(p)}>Allocate to Invoice</Button>}
+                                {canReversePayments && !p.reversed && p.paymentModel === 'PAYMENT_RECORD'
+                                    && <Button danger size="small" icon={<UndoOutlined />} onClick={() => setReversalPayment(p)}>Reverse</Button>}
+                            </div> }
                         ]}
                     />
                 </TabPane>
@@ -534,6 +599,36 @@ const ProjectFinanceTab = ({ projectId, currency = 'LKR' }) => {
                         </Upload>
                     </Form.Item>
                 </Form>
+            </Modal>
+
+            <Modal
+                title="Allocate to Invoice"
+                open={Boolean(allocationPayment)}
+                onCancel={() => { if (!allocationSaving) { setAllocationPayment(null); allocationForm.resetFields(); } }}
+                onOk={() => allocationForm.submit()}
+                okText="Allocate payment"
+                okButtonProps={{ disabled: !selectedInvoice || allocationSaving }}
+                confirmLoading={allocationSaving}
+            >
+                <p>Reference {allocationPayment?.reference || allocationPayment?.id} · Available to allocate <strong>{fmtAmt(allocationPayment?.availableAmount, currency)}</strong></p>
+                <Form form={allocationForm} layout="vertical" onFinish={handleAllocate}>
+                    <Form.Item name="invoiceId" label="Invoice" rules={[{ required: true, message: 'Select an invoice.' }]}>
+                        <Select placeholder="Select an eligible invoice" options={allocationInvoices.map(invoice => ({
+                            value: invoice.id,
+                            label: `${invoice.taxInvoiceNumber || invoice.normalInvoiceNumber || invoice.invoiceNumber || invoice.id} · Outstanding ${fmtAmt(outstanding(invoice), currency)}`
+                        }))} />
+                    </Form.Item>
+                    {selectedInvoice && <p>Outstanding invoice balance <strong>{fmtAmt(outstanding(selectedInvoice), currency)}</strong></p>}
+                    <Form.Item name="amount" label="Amount to allocate" rules={[
+                        { required: true, message: 'Enter an amount.' },
+                        { validator: (_, value) => value > 0 && value <= Math.min(Number(allocationPayment?.availableAmount || 0), outstanding(selectedInvoice))
+                            ? Promise.resolve() : Promise.reject(new Error('Enter an amount within the available payment and invoice balance.')) }
+                    ]}>
+                        <InputNumber min={0.01} precision={2} style={{ width: '100%' }} prefix={currency}
+                            max={Math.min(Number(allocationPayment?.availableAmount || 0), outstanding(selectedInvoice))} />
+                    </Form.Item>
+                </Form>
+                <div className="small text-muted">This assigns an existing receipt. Project income and journals remain unchanged.</div>
             </Modal>
 
             {/* Add Payment Modal */}

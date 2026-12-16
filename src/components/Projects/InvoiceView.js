@@ -869,7 +869,8 @@ const InvoiceView = () => {
             setPoDraft(res.data.poNumber || "");
             setNotesDraft(res.data.notes || "");
             setCustomerPhoneDraft(res.data.customerPhoneSnapshot || getCustomerPhone(customer) || "");
-            toast.success("Invoice refreshed");
+            if (res.data.allocationMessage) toast.info(res.data.allocationMessage, { autoClose: 10000 });
+            else toast.success("Invoice refreshed");
         } catch (error) {
             console.error("Failed to refresh invoice", error);
             const status = error?.response?.status;
